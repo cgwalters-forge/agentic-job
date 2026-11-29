@@ -112,6 +112,23 @@ impl Runner for Unconfined {
     }
 }
 
+/// Keep the full CLI ahead of the image's same-named host alias, even
+/// when `host.env` supplies a different tool search path. On an external
+/// host the installed copy may not exist or be root's alone.
+fn agent_path(configured: Option<&str>) -> String {
+    let path = configured
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::sandbox::host::PATH_DIRS.join(":"));
+    let helper = Path::new(crate::sandbox::setup::SELF_COPY);
+    if helper.is_file()
+        && crate::sandbox::host::roots_alone(helper).is_ok()
+        && let Some(dir) = helper.parent().and_then(Path::to_str)
+    {
+        return format!("{dir}:{path}");
+    }
+    path
+}
+
 impl Sandbox {
     /// This process's own user, with HOME, which is made private to it,
     /// as the agent's home. Commands get the variables `[host] env` of
@@ -133,7 +150,6 @@ impl Sandbox {
         let home_text = home.to_str().context("the agent's home is not UTF-8")?;
         let fixed = [
             ("LANG", LANG),
-            ("PATH", &crate::sandbox::host::PATH_DIRS.join(":")),
             ("HOME", home_text),
             ("USER", &user.name),
             ("LOGNAME", &user.name),
@@ -151,11 +167,13 @@ impl Sandbox {
                     && config.sandbox.isolation != crate::config::Isolation::External
             })
             .map(|(name, value)| (name.to_owned(), value.to_owned()));
-        let env: std::collections::BTreeMap<String, String> = fixed
+        let mut env: std::collections::BTreeMap<String, String> = fixed
             .into_iter()
             .chain(ca)
             .chain(config.sandbox.env.clone())
             .collect();
+        let path = agent_path(env.get("PATH").map(String::as_str));
+        env.insert("PATH".to_owned(), path);
         // After the agent, the next check probes.
         crate::sandbox::check::forget_passed()?;
         Ok(Self {
@@ -361,7 +379,7 @@ mod tests {
             format!("HOME={}", home.display()),
             "LANG=en_US.UTF-8".to_owned(),
             format!("LOGNAME={user}"),
-            format!("PATH={}", crate::sandbox::host::PATH_DIRS.join(":")),
+            format!("PATH={}", agent_path(None)),
             format!("USER={user}"),
             "X=1".to_owned(),
         ];

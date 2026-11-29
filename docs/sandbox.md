@@ -13,8 +13,8 @@ files or credentials from the agent.
 
 | Setup | What to do |
 | --- | --- |
-| Managed GitHub job, default image | Use the [reusable workflow](workflow.md). Its host step uses the [pinned v0.6.9 image](secure-host.md#what-main-has-that-the-pinned-image-does-not-yet) by default. Setup creates a separate account by default, but the agent does not use it. See the `egress.policy` prerequisite below. |
-| Managed GitHub job, current-source test image | The reusable workflow's test-only `secure-host-image-artifact-id` takes a [compatible host-only image archive](secure-host.md#the-agent-job) from the calling run. Use only an archive from a trusted build: setup runs it as root without the default image's attestation check. Current-source setup does not create a separate account. |
+| Managed GitHub job, default image | Use the [reusable workflow](workflow.md). Its host step uses the [pinned v0.6.17 image](secure-host.md#the-pinned-image) by default, which creates no separate account. See the `egress.policy` prerequisite below. |
+| Managed GitHub job, current-source test image | The reusable workflow's test-only `secure-host-image-artifact-id` takes a [compatible host-only image archive](secure-host.md#the-agent-job) from the calling run. Use only an archive from a trusted build: setup runs it as root without the default image's attestation check. |
 | Managed standalone host | Follow [standalone host setup](secure-host.md#on-a-host-without-a-github-actions-runner) on a supported disposable host. Load the matching `world_write.bpf.o` before running `sudo /usr/local/bin/agentic-job sandbox setup --config FILE` (use the installed binary's absolute path). Current-source setup does not create a separate account. If starting from a root shell or systemd rather than using sudo as the runner, set `host.runner-user` to the existing non-root runner user. |
 | Externally isolated runner | With `[host] isolation = "external"`, do not run `sandbox setup` or `sandbox prepare`. Disable the local proxy (`egress.proxy = false`). [Mount the trusted run config read-only](interface.md#files-read) and pass it to `run --config`. Use one job per fresh runner, enforce an outbound allowlist that blocks cloud metadata, and do not expose a host engine socket or extra credentials. Declaring or detecting external mode does not verify those controls. See [external isolation and GitLab detection](gitlab.md#explicit-external-host-isolation). |
 
@@ -23,10 +23,11 @@ The [Forgejo trial](try-forgejo.md) checks a scripted handback without an agent.
 
 ## What setup does for an agent
 
-The pinned image and standalone `sandbox setup` install configured tools,
-write agent settings that `run` checks, and apply the
-[host protections](secure-host.md). With a compatible host-only image, the
-workflow does the agent setup separately before hardening. The steps below
+Standalone `sandbox setup` installs configured tools,
+writes agent settings that `run` checks, and applies the
+[host protections](secure-host.md). The secure-host image, pinned or an
+archive, is host-only, so the workflow does the agent setup separately
+before hardening. The steps below
 show what the workflow does, with `RUN.toml` standing for its run configuration:
 
 ```sh
@@ -35,7 +36,11 @@ sudo /usr/local/bin/agentic-job sandbox prepare --config "$RUNNER_TEMP/HOST.toml
 ```
 
 The workflow then passes the same file's absolute path to the host step as `config`.
-The default v0.6.9 image does its own preparation and rejects `[host.prepared]`.
+The image installs its own binary as `/usr/local/bin/agentic-job` for the
+host action. The setup script and agent instead find the full CLI at
+`/usr/local/libexec/agentic-job`, the helper installed by `sandbox prepare`.
+Its directory precedes the default search path or a caller's `host.env.PATH`.
+Images before v0.6.13 read the host's table only as `[sandbox]` and reject this file.
 See [the agent job](secure-host.md#the-agent-job) for image compatibility.
 
 Keep setup inputs under caller control. The reusable workflow runs `setup.script`
@@ -52,7 +57,7 @@ to `run --runner-home` with a clean environment and caller overrides from
 | Pinned workflow default | The reusable workflow selects pinned OpenCode or Claude packages with `setup.agents` unless you supply `npm`. This installer verifies the pinned packages and does not run npm install scripts. The bundled native packages target Linux x86-64 with glibc; Claude also needs Node.js. |
 | Managed Vibe | Set `agent.name = "vibe"` to select the managed Vibe installer. You do not need a `setup.agents` entry for Vibe. |
 | Caller-selected npm packages | Install npm on the host and use exact `NAME@VERSION` entries in `setup.npm` (the workflow's `npm` input). npm resolves transitive dependencies at setup time and can run install scripts as root, before network lockdown. Never take this list from a task or target checkout. |
-| Caller-installed OpenCode or Claude on a standalone host | Install in a trusted step before hardening and before credentials arrive, never from the target checkout. Leave `setup.agents` and `setup.npm` unset or empty in the standalone configuration. Put the executable on the effective `PATH` (`/usr/local/bin:/usr/bin:/bin` by default, overridden by `host.env.PATH`). Protect the search directories, executable, symlink targets and dependencies from changes by the runner user. |
+| Caller-installed OpenCode or Claude on a standalone host | Install in a trusted step before hardening and before credentials arrive, never from the target checkout. Leave `setup.agents` and `setup.npm` unset or empty in the standalone configuration. Put the executable on the effective `PATH` (`/usr/local/bin:/usr/bin:/bin` by default, or `host.env.PATH`; the root-owned full CLI's directory comes first when available). Protect the search directories, executable, symlink targets and dependencies from changes by the runner user. |
 | External runner image | Install the agent and its dependencies in the image, including an `env` that supports `-C` (such as GNU `env`). For Claude, a trusted build step must produce `/etc/claude-code/managed-settings.json` from the same run configuration. See the [`managed_settings` Rust function](../crates/agentic-job/src/run/agent.rs#L1555-L1565); it takes the agent kind and inference endpoint, not a TOML file. `run` checks the exact bytes; keep the file unwritable by the runner. For Vibe, provide the virtual environment at `/opt/agentic-job/vibe`, the same path managed setup uses. |
 
 Leaving `npm` empty in the composed workflow is not the same as leaving
@@ -66,7 +71,7 @@ pinned package that replaces or shadows the caller's executable. See
 | --- | --- |
 | `egress.write-policy` | Applies the proxy's write restrictions to the runner user, including [built-in GitHub Actions write allowances](secure-host.md#the-egress-write-policy-for-an-agent-job). When composing a run configuration with the proxy enabled, `agentic-job config` turns this on if unset. `run` refuses to start an agent with the proxy enabled but this policy disabled. |
 | `egress.proxy = false` | Turns off proxy filtering. On a managed host, metadata blocking is separate (`host.deny-runner-metadata`); on an externally isolated runner, network restrictions are your responsibility. |
-| `egress.policy` | Points to a proxy policy file. The default destination mode, `reads-anywhere`, permits reads to public destinations not on the threat feed. In that file, set `[egress]` with `mode = "allowlist"` and `allow` to restrict reads as well as writes. It accepts domains (including their subdomains) and gh-aw ecosystem names, up to 256 domains after expansion. It rejects IP literals. Allowlisting a domain does not grant permission to write to it. With the default v0.6.9 GitHub image and `egress.write-policy` enabled, the image's check requires a successful read of `https://example.com/`. Include `example.com` in the allowlist or use a compatible trusted current-source image. |
+| `egress.policy` | Points to a proxy policy file. The default destination mode, `reads-anywhere`, permits reads to public destinations not on the threat feed. In that file, set `[egress]` with `mode = "allowlist"` and `allow` to restrict reads as well as writes. It accepts domains (including their subdomains) and gh-aw ecosystem names, up to 256 domains after expansion. It rejects IP literals. Allowlisting a domain does not grant permission to write to it. With an image up to v0.6.9 and `egress.write-policy` enabled, the image's check requires a successful read of `https://example.com/`; include `example.com` in the allowlist for such an image. |
 | `egress.direct` | Lists exact tailnet IPv4 addresses and ports reachable without the proxy under write policy. Use only for trusted endpoints such as the [inference proxy](inference.md), so the run token does not cross the egress proxy. |
 | `host.close-resolved` | Off by default. On systemd 258 or later, restricts local access to systemd-resolved's interfaces to close a DNS path around the proxy for other local users. The runner user retains resolver access, so this does not close every DNS path for the agent. |
 
