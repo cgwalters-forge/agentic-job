@@ -177,21 +177,33 @@ impl Sandbox {
     /// The command line that runs what is appended to it as the agent,
     /// in CWD: for the session, which appends the agent's own.
     pub fn wrapper(&self, cwd: &Path) -> Result<Vec<String>> {
-        let cwd = cwd.to_str().context("the directory is not UTF-8")?;
-        Ok([ENV, "-i", "-C", cwd]
-            .into_iter()
-            .map(str::to_owned)
-            .chain(self.env.iter().cloned())
-            .collect())
+        let mut wrapper = Self::wrapper_prefix(cwd)?;
+        wrapper.extend(self.env.iter().cloned());
+        Ok(wrapper)
     }
 
-    /// How the session starts the agent, in the home.
-    pub fn launch(&self) -> Result<Launch> {
+    fn wrapper_prefix(cwd: &Path) -> Result<Vec<String>> {
+        let cwd = cwd.to_str().context("the directory is not UTF-8")?;
+        Ok([ENV, "-i", "-C", cwd].map(str::to_owned).into())
+    }
+
+    /// How the session starts the agent, in the home. `env` takes the last
+    /// assignment for each name, so defaults go before the host's entries.
+    pub fn launch(
+        &self,
+        session_env: impl IntoIterator<Item = String>,
+        override_host_env: bool,
+    ) -> Result<Launch> {
         // The agent works where the session tells it to; the wrapper only
         // needs somewhere that exists.
-        Ok(Launch::Own {
-            wrapper: self.wrapper(&self.home)?,
-        })
+        let mut wrapper = Self::wrapper_prefix(&self.home)?;
+        let host = self.env.iter().cloned();
+        if override_host_env {
+            wrapper.extend(host.chain(session_env));
+        } else {
+            wrapper.extend(session_env.into_iter().chain(host));
+        }
+        Ok(Launch::Own { wrapper })
     }
 
     /// Runs ARGV as the agent in its home, with INPUT on its
@@ -343,7 +355,10 @@ mod tests {
         let config =
             Config::parse("[host]\nenv = { LANG = \"en_US.UTF-8\", X = \"1\" }\n").unwrap();
         let sandbox = Sandbox::own(&config, &home).unwrap();
-        assert!(matches!(sandbox.launch().unwrap(), Launch::Own { .. }));
+        assert!(matches!(
+            sandbox.launch([], false).unwrap(),
+            Launch::Own { .. }
+        ));
         let home = home.canonicalize().unwrap();
         assert_eq!(sandbox.home, home);
         let mode = std::fs::metadata(&home).unwrap().permissions().mode() & 0o777;

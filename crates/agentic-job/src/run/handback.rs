@@ -753,6 +753,36 @@ pub fn author(commit: &config::Commit) -> Result<(String, String)> {
     }
 }
 
+/// The hand-back identity, and whether it also overrides the agent's environment.
+pub(super) struct RunAuthor {
+    identity: (String, String),
+    pub explicit: bool,
+}
+
+impl RunAuthor {
+    pub fn env(&self) -> [String; IDENTITY_VARS.len()] {
+        identity_env(&self.identity)
+    }
+}
+
+/// A bounds pin is the only author `check` takes; otherwise use [`author`].
+pub(super) fn run_author(policy: &Policy, commit: &config::Commit) -> Result<RunAuthor> {
+    let identity = match &policy.commit_author {
+        Some(pinned) => parse_author(pinned),
+        None => author(commit),
+    }?;
+    Ok(RunAuthor {
+        identity,
+        explicit: policy.commit_author.is_some() || commit.author.is_some(),
+    })
+}
+
+/// Give the agent and hand-back Git commands the same identity without
+/// changing any Git configuration.
+fn identity_env(author: &(String, String)) -> [String; IDENTITY_VARS.len()] {
+    IDENTITY_VARS.map(|(var, name)| format!("{var}={}", if name { &author.0 } else { &author.1 }))
+}
+
 /// `Name <address>` as the name and the address.
 fn parse_author(author: &str) -> Result<(String, String)> {
     let parsed = author
@@ -965,19 +995,15 @@ struct Git<'a> {
     runner: &'a dyn Runner,
     dir: &'a str,
     /// Who its commits are by, as `NAME=value` for its environment.
-    identity: Vec<String>,
+    identity: [String; IDENTITY_VARS.len()],
 }
 
 impl<'a> Git<'a> {
     fn new(runner: &'a dyn Runner, dir: &'a str, author: &(String, String)) -> Self {
-        let identity = IDENTITY_VARS
-            .iter()
-            .map(|(var, name)| format!("{var}={}", if *name { &author.0 } else { &author.1 }))
-            .collect();
         Self {
             runner,
             dir,
-            identity,
+            identity: identity_env(author),
         }
     }
 }
@@ -1763,11 +1789,7 @@ fn collect_change(request: &Request<'_>) -> Result<Change> {
             "continuation checkout differs from admitted head"
         );
     }
-    // An author the bounds pin is the only one `check` takes.
-    let author = match &policy.commit_author {
-        Some(pinned) => parse_author(pinned)?,
-        None => author(request.commit)?,
-    };
+    let author = run_author(policy, request.commit)?.identity;
     let dir = clone::utf8(&checkout.dir)?;
     let git = Git::new(runner, dir, &author);
     let read_status = || {
