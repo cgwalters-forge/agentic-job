@@ -481,11 +481,14 @@ jobs:
       agent: fake
       fake-profile: comment
       max-requests: "0"
+      job-timeout-minutes: 360 # Match the caller-owned agent job below.
 
   agent:
     needs: policy
     if: ${{ needs.policy.outputs.admitted == 'true' }}
     runs-on: ubuntu-26.04
+    # Policy cannot detect this job's limit. Pass the same value above and
+    # leave room for upload in the run step. `timeout: ""` keeps the file's limit.
     timeout-minutes: 360
     permissions:
       contents: read
@@ -541,6 +544,7 @@ jobs:
       - env:
           AGENT_HOME: ${{ runner.temp }}/agent-home
         run: python3 .agentic-job-source/workflow/runner-setup.py setup
+      # 20 minutes short of the job's, for `run` to upload after a stop.
       - id: run
         timeout-minutes: 340
         uses: ./.agentic-job-source/run

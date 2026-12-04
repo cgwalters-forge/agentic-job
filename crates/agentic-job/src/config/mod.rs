@@ -275,13 +275,13 @@ pub struct ChildAgent {
     pub model: Option<String>,
 }
 
-/// What stops a run. Zero means not set. `session::Limits::from_config`
+/// What stops a run. For caps, zero means not set. `session::Limits::from_config`
 /// checks it: a run needs a timeout, and one of `max-requests` and
 /// `budget` unless it says `uncapped`. Step 3.
-#[derive(Debug, Default, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Default, Deserialize, PartialEq)]
 #[serde(default, deny_unknown_fields, rename_all = "kebab-case")]
 pub struct Limits {
-    pub timeout_minutes: u64,
+    pub timeout_minutes: Option<u64>,
     /// Model requests, as the inference proxy counts them.
     pub max_requests: u64,
     /// Subagent tasks the agent may start.
@@ -296,6 +296,51 @@ pub struct Limits {
     pub budget: u64,
     /// Asks for a run with neither `max-requests` nor `budget`.
     pub uncapped: bool,
+}
+
+/// Resolve a missing timeout at the job that will run the agent (or at
+/// composition time, if the caller requests the default there).
+pub(super) mod ci_timeout {
+    use std::ffi::OsString;
+
+    use anyhow::{Context, Result, bail, ensure};
+
+    const GITHUB_JOB_MINUTES: u64 = 360;
+    // Forgejo Runner's documented runner.timeout in config.example.yaml.
+    const FORGEJO_JOB_MINUTES: u64 = 180;
+    const GITLAB_TIMEOUT: &str = "CI_JOB_TIMEOUT";
+    const EXPLICIT: &str = "set limits.timeout-minutes explicitly";
+
+    pub(crate) fn detect() -> Result<u64> {
+        from_env(|name| std::env::var_os(name))
+    }
+
+    pub(super) fn from_env(get: impl Fn(&str) -> Option<OsString>) -> Result<u64> {
+        let is_true = |name| get(name).is_some_and(|value| value == "true");
+        if is_true("GITLAB_CI") {
+            let seconds: u64 = get(GITLAB_TIMEOUT)
+                .as_deref()
+                .and_then(|value| value.to_str())
+                .filter(|value| value.bytes().all(|b| b.is_ascii_digit()))
+                .and_then(|value| value.parse().ok())
+                .with_context(|| {
+                    format!("{GITLAB_TIMEOUT} must be a job limit in seconds; {EXPLICIT}")
+                })?;
+            let minutes = seconds / 120;
+            ensure!(
+                minutes > 0,
+                "{GITLAB_TIMEOUT} is too short to halve in whole minutes; {EXPLICIT}"
+            );
+            Ok(minutes)
+        } else if is_true(crate::run::register::FORGEJO_VAR) {
+            // Forgejo also exposes GITHUB_ACTIONS for compatibility.
+            Ok(FORGEJO_JOB_MINUTES / 2)
+        } else if is_true("GITHUB_ACTIONS") {
+            Ok(GITHUB_JOB_MINUTES / 2)
+        } else {
+            bail!("limits.timeout-minutes is not set and no CI job limit was detected; {EXPLICIT}")
+        }
+    }
 }
 
 /// What the task needs installed. Step 5.
@@ -507,7 +552,7 @@ mod tests {
         assert_eq!(config.inference.register, Some(Register::GithubOidc));
         assert_eq!(config.inference.audience.as_deref(), Some("proxy"));
         assert_eq!(config.agent.name, "claude");
-        assert_eq!(config.limits.timeout_minutes, 75);
+        assert_eq!(config.limits.timeout_minutes, Some(75));
         assert_eq!(config.setup.packages, ["just"]);
         assert_eq!(config.commit.trailers, ["Generated-by: AI"]);
     }

@@ -64,12 +64,12 @@ impl Limits {
     /// not quietly mean an unlimited run, which is what it meant in the
     /// old tree.
     pub fn from_config(limits: &config::Limits) -> Result<Self> {
-        ensure!(
-            limits.timeout_minutes > 0,
-            "limits.timeout-minutes is not set: a run needs a timeout"
-        );
         let timeout_s = limits
             .timeout_minutes
+            .filter(|&minutes| minutes > 0)
+            .context(
+                "limits.timeout-minutes is not set or is zero: a run needs a timeout; set it explicitly",
+            )?
             .checked_mul(SECONDS_PER_MINUTE)
             .context("limits.timeout-minutes is out of range")?;
         let cap = |n: u64| (n > 0).then_some(n);
@@ -566,6 +566,7 @@ mod tests {
             // No table at all is not an unlimited run.
             ("", Err("needs a timeout")),
             ("[limits]\nmax-requests = 150", Err("needs a timeout")),
+            ("[limits]\ntimeout-minutes = 0", Err("needs a timeout")),
             ("[limits]\ntimeout-minutes = 75", Err("nothing caps")),
             (
                 "[limits]\ntimeout-minutes = 75\nmax-tasks = 3",

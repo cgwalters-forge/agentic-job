@@ -76,7 +76,7 @@ agent. The configuration is read once, not watched for changes.
 | `[setup]` | Packages and agent installation. For repository toolchains, use [unprivileged setup](dispatch.md#giving-runs-a-toolchain). |
 | `[inference]` | [Inference](inference.md) endpoint and authentication. |
 | `[agent]` | Agent, model, public configuration repository and [skills](skills.md). |
-| `[limits]` | [Run limits](harness.md#limits). Set `timeout-minutes` and an enforceable request or spending cap, or explicitly set `uncapped = true`. |
+| `[limits]` | [Run limits](harness.md#limits). Omit `timeout-minutes` only when CI detection gives the right job limit. Set an enforceable request or spending cap, or explicitly set `uncapped = true`. |
 | `[session]` | Optional [interactive sessions](interactive.md) and who can attach. |
 | `[preflight]` | Optional [host capability requirements](dispatch.md#capability-preflight). |
 | `[commit]` | Hand-back commit authorship, trailers and formatting. |

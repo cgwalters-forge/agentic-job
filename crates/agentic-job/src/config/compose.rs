@@ -23,6 +23,7 @@
 //! target's toolchain; nothing is read from the target's own contents.
 
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -263,7 +264,7 @@ fn prepared(table: &mut Table) -> Result<()> {
 }
 
 /// The configuration of ARGS as TOML, checked.
-fn compose(args: &Args) -> Result<String> {
+fn compose(args: &Args, get_env: impl Fn(&str) -> Option<OsString>) -> Result<String> {
     let mut table = ::secure_host::compose::table(
         args.from.as_deref(),
         [
@@ -325,7 +326,7 @@ fn compose(args: &Args) -> Result<String> {
     if args.prepared {
         prepared(&mut table)?;
     }
-    let text = toml::to_string(&table).context("writing the configuration")?;
+    let mut text = toml::to_string(&table).context("writing the configuration")?;
     // As its readers will see it: parsed from the text that is printed.
     let config = Config::parse(&text)?;
     ensure!(
@@ -361,13 +362,36 @@ fn compose(args: &Args) -> Result<String> {
         }
         return toml::to_string(&table).context("writing the host configuration");
     } else {
-        config.check()?;
+        let mut detected = None;
+        config.check_with_timeout(|| {
+            // An explicit empty override asks to use the file, not CI detection.
+            if !args
+                .integer
+                .iter()
+                .any(|setting| setting.key() == "limits.timeout-minutes")
+            {
+                detected = Some(super::ci_timeout::from_env(get_env)?);
+            }
+            Ok(detected)
+        })?;
+        if let Some(minutes) = detected {
+            set(
+                &mut table,
+                &["limits".into(), "timeout-minutes".into()],
+                Value::Integer(
+                    minutes
+                        .try_into()
+                        .context("limits.timeout-minutes is out of range")?,
+                ),
+            )?;
+            text = toml::to_string(&table).context("writing the configuration")?;
+        }
     }
     Ok(text)
 }
 
 pub fn run(args: &Args) -> Result<Exit> {
-    let text = compose(args)?;
+    let text = compose(args, |name| std::env::var_os(name))?;
     std::io::stdout()
         .write_all(text.as_bytes())
         .context("writing the configuration to standard output")?;
@@ -378,6 +402,69 @@ pub fn run(args: &Args) -> Result<Exit> {
 mod tests {
     use super::*;
     use crate::config::Register;
+
+    fn compose(args: &Args) -> Result<String> {
+        super::compose(args, |_| None)
+    }
+
+    #[test]
+    fn detects_ci_timeout_only_when_omitted() {
+        let mut input = args(None, &["agent.name=fake"], &[], &[]);
+        input.boolean = settings(&["limits.uncapped=true"]);
+        let github = ("GITHUB_ACTIONS", "true");
+        let gitlab = ("GITLAB_CI", "true");
+        for (env, wanted) in [
+            (vec![github], Some(180)),
+            (vec![github, ("FORGEJO_ACTIONS", "true")], Some(90)),
+            (vec![gitlab, ("CI_JOB_TIMEOUT", "36059")], Some(300)),
+            (vec![gitlab, ("CI_JOB_TIMEOUT", "121")], Some(1)),
+            (vec![("CI_JOB_TIMEOUT", "121")], None),
+            (vec![gitlab, github], None),
+            (vec![gitlab, ("CI_JOB_TIMEOUT", "119")], None),
+            (vec![gitlab, ("CI_JOB_TIMEOUT", "six hours")], None),
+            (vec![("GITHUB_ACTIONS", "false")], None),
+            (vec![], None),
+        ] {
+            let result = super::compose(&input, |name| {
+                env.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| value.into())
+            });
+            if let Some(minutes) = wanted {
+                let result = result.unwrap();
+                assert_eq!(
+                    Config::parse(&result).unwrap().limits.timeout_minutes,
+                    Some(minutes)
+                );
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("set limits.timeout-minutes explicitly")
+                );
+            }
+        }
+
+        let config = tempfile::NamedTempFile::new().unwrap();
+        std::fs::write(config.path(), "[limits]\ntimeout-minutes = 5\n").unwrap();
+        input.from = Some(config.path().to_owned());
+        for (setting, expected) in [(None, 5), (Some(""), 5), (Some("75"), 75)] {
+            input.integer = setting
+                .map(|s| Setting::parse(&format!("limits.timeout-minutes={s}")).unwrap())
+                .into_iter()
+                .collect();
+            let result =
+                super::compose(&input, |_| panic!("explicit limits must not use CI")).unwrap();
+            assert_eq!(
+                Config::parse(&result).unwrap().limits.timeout_minutes,
+                Some(expected)
+            );
+        }
+        input.from = None;
+        input.integer = settings(&["limits.timeout-minutes="]);
+        assert!(super::compose(&input, |_| panic!("empty means use the file")).is_err());
+    }
 
     fn settings(list: &[&str]) -> Vec<Setting> {
         list.iter()
@@ -488,7 +575,7 @@ mod tests {
         assert_eq!(config.inference.register, Some(Register::GithubOidc));
         assert_eq!(config.agent.name, "fake");
         assert_eq!(config.sandbox.check.container_image, "quay.io/example/curl");
-        assert_eq!(config.limits.timeout_minutes, 75);
+        assert_eq!(config.limits.timeout_minutes, Some(75));
         assert_eq!(config.limits.budget, 500);
         assert_eq!(config.setup.packages, ["just", "gcc-c++", "jq"]);
     }
@@ -684,7 +771,7 @@ mod tests {
         assert_eq!(config.inference.url, "");
         assert_eq!(
             (config.limits.timeout_minutes, config.limits.budget),
-            (5, 100)
+            (Some(5), 100)
         );
         assert_eq!(config.setup.packages, ["jq"]);
     }

@@ -196,9 +196,17 @@ on:
         type: string
         default: ""
       timeout:
-        description: Minutes the agent may run
+        description: >-
+          Minutes the agent may run: `auto` for half of `job-timeout-minutes`, rounded down;
+          empty keeps the configuration's
         type: string
-        default: "60"
+        default: auto
+      job-timeout-minutes:
+        description: >-
+          The `timeout-minutes` of the agent's job, 21 to 7200. A direct policy call must
+          pass it for `auto`: the policy job does not know the caller's agent job limit.
+        type: number
+        default: 0
       max-requests:
         description: The most model requests, as the proxy counts them (0 for no such cap)
         type: string
@@ -1035,6 +1043,7 @@ jobs:
           TOKEN_FILE: ${{ inputs.inference-token-file }}
           PROVIDER: ${{ inputs.inference-provider }}
           TIMEOUT: ${{ inputs.timeout }}
+          JOB_MINUTES: ${{ inputs.job-timeout-minutes }}
           MAX_REQUESTS: ${{ inputs.max-requests }}
           MAX_TASKS: ${{ inputs.max-tasks }}
           # An unchanged caller's `budget`, its default or an empty one that
@@ -1060,6 +1069,16 @@ jobs:
         run: |
           review=()
           if [ "$REVIEW" = true ]; then review=(--no-session); fi
+          # The wrapper supplies the job limit. Use --integer so older policy
+          # binaries still work, and never guess the limit of a caller-owned job.
+          if [ "$TIMEOUT" = auto ]; then
+            [[ "$JOB_MINUTES" =~ ^[0-9]{1,4}$ ]] && (( 10#$JOB_MINUTES > 20 && 10#$JOB_MINUTES <= 7200 )) ||
+              { echo '::error::Set job-timeout-minutes (21 to 7200) or timeout explicitly; policy cannot detect the agent job limit'; exit 1; }
+            TIMEOUT=$(( 10#$JOB_MINUTES / 2 ))
+            # Reject an impossible `auto` before provisioning, even with no setup time.
+            (( TIMEOUT + 20 < 360 && TIMEOUT + 40 < 10#$JOB_MINUTES )) ||
+              { echo '::error::Half the job limit does not leave 20 minutes for upload inside the run step; set timeout explicitly'; exit 1; }
+          fi
           "$JOB_DIR/bin/agentic-job" config "${review[@]}" ${CONFIG:+--from "$CONFIG"} --repo "$REPO" \
             --string agent.name="$AGENT" --string agent.model="$MODEL" --string agent.config-repo="$CONFIG_REPO" \
             --string agent.config-ref="$CONFIG_REF" --string agent.config-path="$CONFIG_PATH" \

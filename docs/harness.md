@@ -58,7 +58,19 @@ For the GitHub reusable workflow, set `with.agent` to `opencode` and use
 `with.agent-config-repo` (`example-org/agent-config`), `with.agent-config-ref`
 and `with.agent-config-path`. Even when omitted, `with.agent`, `with.timeout`
 and `with.max-requests` override the corresponding settings in `with.config`
-with their defaults: `fake`, 60 minutes and 150 requests. Follow the
+with their defaults: `fake`, half of `with.job-timeout-minutes` (the agent
+job's GitHub limit, 360 by default) rounded down, and 150 requests. That
+timeout default is `auto`; an empty `with.timeout` keeps the configuration's.
+A job limit above 360 needs a self-hosted runner. A direct `policy.yml` call
+cannot observe its caller's agent job; pass `job-timeout-minutes` for `auto`,
+or set `timeout` explicitly.
+The reusable agent job caps its run step at 360 minutes and at 20 minutes
+less than the job limit. After setup, `run` checks that the configured
+timeout leaves another 20 minutes inside both the step and the remaining job
+for hand-back and upload. The run action checks the installed timeout before
+launching a rolled-back binary that does not check it itself. If half cannot
+leave that reserve even before setup, policy asks for an explicit `timeout`.
+Follow the
 [real agent checklist](workflow.md#real-agent-checklist) for broker setup and limits.
 
 | `[agent] name` | Program and tested version | Inference | Live nudges and item updates |
@@ -121,13 +133,22 @@ provisioning a runner, or [interactive sessions](interactive.md) to join a run.
 
 | `[limits]` setting | What it controls |
 | --- | --- |
-| `timeout-minutes` | Required wall-clock limit, including retries and hand-back. |
+| `timeout-minutes` | Wall-clock limit, including retries and hand-back. If omitted, the default is half the CI job limit, rounded down to whole minutes. |
 | `max-requests` | Model requests as counted by the inference broker. Refused if accounting is unavailable at startup (including `token-file` and `external` registration). If [accounting becomes unavailable](inference-praxis.md#what-you-can-rely-on) during the run, the run stops. |
 | `budget` | Spending in hundredths of a US dollar, based on cost reported by the agent after replies. It can't prevent the reply that takes the run over budget. |
 | `max-tasks` | Delegated tasks. With [named workers](skills.md#worker-subagents), their calls count separately under `max-worker-tasks`. |
 | `max-worker-tasks` | Tasks addressed to configured workers. Workers also require `max-requests`; the lead agent's reported cost can omit worker usage. |
 | `max-repeats` | Warning threshold for consecutive completed calls with identical tool, input and result (2–100; off by default). If two more identical calls follow, the harness asks for hand-back, even on adapters that don't receive the warning. Unchanged polling results count too. |
 | `uncapped` | Set to `true` only when deliberately running without either `max-requests` or `budget`. A timeout is still required. |
+
+For a standalone `run`, or when composing its file with `agentic-job config`,
+GitLab supplies the job limit in seconds as `CI_JOB_TIMEOUT`. With
+`FORGEJO_ACTIONS=true` the default uses the [Forgejo runner's stock job limit][forgejo-timeout]
+of three hours; with `GITHUB_ACTIONS=true` it uses GitHub's stock six hours.
+Set `timeout-minutes` explicitly outside these environments, if detection
+fails, or if the stock limit does not describe your job.
+
+[forgejo-timeout]: https://code.forgejo.org/forgejo/runner/src/branch/main/internal/pkg/config/config.example.yaml
 
 Set at least one of `max-requests` and `budget` unless you opt out with
 `uncapped = true`. Vibe requires `max-requests` and broker registration with

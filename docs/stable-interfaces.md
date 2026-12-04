@@ -79,13 +79,16 @@ with `workflow_call`. Each input's `description:` field and
 | The agent | `agent`, `model`, `agent-config-repo`, `agent-config-ref`, `agent-config-path`, `agent-skills`, `agent-user`, `github-reads`, `runner-gate`, `packages`, `npm`, `setup`, `egress-write-policy`, `session`, `idle-minutes` |
 | Runners and the binary | `runner`, `agent-runner`, `build-binary` |
 | Inference | `inference-url`, `inference-register` (`github-oidc`, `plain` or `token-file`), `inference-audience`, `inference-token-file` |
-| Limits | `timeout`, `max-requests`, `max-tasks`, `budget-usd` |
+| Limits | `timeout`, `job-timeout-minutes`, `max-requests`, `max-tasks`, `budget-usd` |
 | Applying | `output-repo`, `item-repo`, `apply-environment`, `apply-partial`, `apply-staged`, `require-safe-outputs-pat`, `comment-target`, `issue`, `notify`, `status-comment`, `status-comment-mode`, `title-prefix`, `branch-prefix`, `artifact-prefix`, `role-bindings` |
 
 `agent-user` accepts only `runner`; removed values are refused
 ([removed keys](interface.md#removed-keys-and-runner-mode-refusals)).
 `runner` and `agent-runner` default to `"ubuntu-26.04"`.
 `runner-gate` is off by default ([launch gate](secure-host.md#the-runner-only-launch-gate)).
+`timeout` defaults to `auto` (half the job limit, rounded down). Pass an
+empty string to keep `limits.timeout-minutes` from the configuration, or a
+number to replace it. See [run limits](harness.md#limits) for the upload reserve.
 
 These inputs are not stable: `budget` (use `budget-usd`); `fake-profile`,
 `expect-check-refusal` and `secure-host-image-artifact-id`, which exist for

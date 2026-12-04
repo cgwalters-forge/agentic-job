@@ -272,6 +272,14 @@ runs:
           false) ;;
           *) echo '::error::runner-gate must be true or false'; exit 1 ;;
         esac
+        if [[ -n "$AGENTIC_JOB_UPLOAD_DEADLINE" && $("$binary" run --help) != *AGENTIC_JOB_UPLOAD_DEADLINE* ]]; then
+          # Rollback binaries predate the launch check. Read the same installed
+          # value they will use; never signal a run that may be handing back.
+          [[ "$AGENTIC_JOB_UPLOAD_DEADLINE" =~ ^[1-9][0-9]{0,11}$ ]] || { echo '::error::Invalid upload deadline'; exit 1; }
+          minutes=$(python3 -c 'import tomllib; print(tomllib.load(open("/etc/agentic-job/config.toml", "rb"))["limits"]["timeout-minutes"])')
+          [[ "$minutes" =~ ^[1-9][0-9]{0,2}$ ]] && (( (minutes + 20) * 60 < AGENTIC_JOB_UPLOAD_DEADLINE - $(date +%s) )) ||
+            { echo '::error::The configured timeout does not leave time for upload; set timeout or job-timeout-minutes explicitly'; exit 1; }
+        fi
         "$binary" run --runner-home "$RUNNER_HOME" --policy "$JOB_DIR/policy.json" --task "$JOB_DIR/task.md" --meta "$JOB_DIR/meta.json" --out "$JOB_DIR/out" "$@" || state=$?
         echo '::endgroup::'
         echo "exit=$state" >> "$GITHUB_OUTPUT"

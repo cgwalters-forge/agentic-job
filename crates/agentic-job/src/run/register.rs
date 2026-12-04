@@ -71,7 +71,8 @@ pub struct Args {
 }
 
 pub fn run(args: &Args) -> Result<Exit> {
-    let checked = Config::load(&args.config)?.check()?;
+    let checked = Config::load(&args.config)?
+        .check_with_timeout(|| crate::config::ci_timeout::detect().map(Some))?;
     let Some(endpoint) = checked
         .endpoint
         .filter(|endpoint| matches!(endpoint.mode, Mode::GithubOidc { .. }))

@@ -66,7 +66,7 @@ use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
@@ -158,6 +158,7 @@ pub struct Args {
     /// Trusted runner configuration. External isolation uses this without
     /// setup; managed jobs use the default root-owned copy setup made.
     /// Use a trusted read-only mount for a long-lived server.
+    /// In the reusable workflow, AGENTIC_JOB_UPLOAD_DEADLINE reserves time for upload.
     #[arg(long, value_name = "FILE", default_value = config::ROOT_COPY)]
     pub config: PathBuf,
     /// Acknowledge that this uid can write the configuration, including
@@ -716,6 +717,28 @@ pub(crate) fn inference_addresses(endpoint: Option<&Endpoint>) -> Vec<String> {
         .collect()
 }
 
+/// The reusable agent workflow gives `run` the earlier of its job and
+/// composite-step deadlines. Check the effective config against it after
+/// setup and the initial composite steps, not at policy composition time.
+fn check_upload_reserve(timeout_s: u64) -> Result<()> {
+    const DEADLINE_VAR: &str = "AGENTIC_JOB_UPLOAD_DEADLINE";
+    const UPLOAD_RESERVE_S: u64 = 20 * 60;
+    let deadline = match std::env::var(DEADLINE_VAR) {
+        Ok(value) => value.parse::<u64>().context("invalid upload deadline")?,
+        Err(std::env::VarError::NotPresent) => return Ok(()),
+        Err(err) => return Err(err).context("reading the upload deadline"),
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let remaining = deadline.saturating_sub(now);
+    ensure!(
+        timeout_s <= remaining.saturating_sub(UPLOAD_RESERVE_S),
+        "the configured timeout ({timeout_s}s) must leave {UPLOAD_RESERVE_S}s for upload \
+         inside the remaining job and run step time ({remaining}s); set timeout or \
+         job-timeout-minutes explicitly"
+    );
+    Ok(())
+}
+
 impl Plan {
     fn load(args: &Args) -> Result<Self> {
         let (mut config, isolation_source) = load_config(&args.config, args.allow_writable_config)?;
@@ -730,7 +753,8 @@ impl Plan {
             mcp,
             watch,
             nudges,
-        } = config.check()?;
+        } = config.check_with_timeout(|| crate::config::ci_timeout::detect().map(Some))?;
+        check_upload_reserve(limits.timeout_s)?;
         config.check_held()?;
         let asks_watch = watch.is_some();
         let watch = watch_item(
@@ -1230,6 +1254,7 @@ impl Plan {
         run: Option<&Arc<Run>>,
         mcp: Option<&mcp::Local>,
     ) -> Result<(Options, Option<inference::Counter>, log::Shared)> {
+        check_upload_reserve(self.limits.timeout_s)?;
         let mut spec = session::agents::builtin(self.kind.as_str())?;
         if self.kind != Kind::Fake {
             spec.command = launch::command(&self.exe, self.kind);

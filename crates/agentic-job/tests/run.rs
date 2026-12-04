@@ -189,6 +189,9 @@ impl Job {
             // The agent gets a GitHub token only where a test gives one.
             .env_remove(GITHUB_TOKEN_VAR)
             .env_remove("GITLAB_CI")
+            .env_remove("CI_JOB_TIMEOUT")
+            .env_remove("FORGEJO_ACTIONS")
+            .env_remove("AGENTIC_JOB_UPLOAD_DEADLINE")
             .env_remove("CI_DISPOSABLE_ENVIRONMENT")
             .env_remove("CI_SHARED_ENVIRONMENT")
             .env_remove("GITHUB_ACTIONS")
@@ -661,6 +664,40 @@ fn configurations_that_are_refused() {
     }
     assert!(proxy.seen().is_empty(), "{:?}", proxy.seen());
     assert!(!job.path("out/work/harness/harness.json").exists());
+}
+
+#[test]
+fn effective_timeout_must_leave_time_for_upload() {
+    let job = Job::new("upload-reserve");
+    let config = "[agent]\nname = \"fake\"\n[limits]\nuncapped = true\n";
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    for (minutes, expected_seconds) in [(None, 180 * 60), (Some(5), 5 * 60), (Some(75), 75 * 60)] {
+        let config = match minutes {
+            Some(minutes) => format!("{config}timeout-minutes = {minutes}\n"),
+            None => config.to_owned(),
+        };
+        let got = Finished::of(
+            job.command(&config)
+                .env("GITHUB_ACTIONS", "true")
+                .env(
+                    "AGENTIC_JOB_UPLOAD_DEADLINE",
+                    (now + expected_seconds + 19 * 60).to_string(),
+                )
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(got.code, Some(EXIT_ERROR), "{}", got.all());
+        assert!(
+            got.stderr.contains(&format!(
+                "configured timeout ({expected_seconds}s) must leave 1200s for upload"
+            )),
+            "{}",
+            got.all()
+        );
+    }
 }
 
 /// Review preparation must fail closed before contacting inference or a sandbox.

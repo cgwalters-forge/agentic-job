@@ -96,6 +96,7 @@ jobs:
       config: .github/agentic-job/hosted.toml
       agent: fake
       fake-profile: comment
+      job-timeout-minutes: 360 # Match the caller-owned agent job below.
       # Nothing counts model requests without an inference proxy, and a
       # cap that nothing counts is refused. For claude, opencode or vibe, the
       # proxy and how the run proves itself, without fake-profile:
@@ -112,6 +113,7 @@ jobs:
     needs: policy
     if: ${{ needs.policy.outputs.admitted == 'true' }}
     runs-on: ubuntu-26.04
+    # Keep policy's `job-timeout-minutes` above in sync with this value.
     timeout-minutes: 360
     # Read only, and yours to keep so: the agent may get this job's token
     # for GitHub reads, and `run` cannot see what it was granted. No

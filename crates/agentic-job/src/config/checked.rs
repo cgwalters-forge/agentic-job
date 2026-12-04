@@ -320,6 +320,15 @@ impl Config {
     /// that agent has a model behind it, limits that bind, a commit git
     /// will take, and at most one MCP server, which `run` can serve.
     pub fn check(&self) -> Result<Checked> {
+        self.check_with_timeout(|| Ok(None))
+    }
+
+    /// As `check`, resolving an omitted timeout only once the other run
+    /// settings that precede limits have been checked.
+    pub(crate) fn check_with_timeout(
+        &self,
+        default: impl FnOnce() -> Result<Option<u64>>,
+    ) -> Result<Checked> {
         let host = self.check_host()?;
         let kind = Kind::parse(&self.agent.name)?;
         agent::check(kind, &self.agent)?;
@@ -332,7 +341,19 @@ impl Config {
         if let Some(endpoint) = &endpoint {
             self.check_reachable(kind, endpoint, &host.direct)?;
         }
-        let mut limits = limits(&self.limits, endpoint.as_ref())?;
+        let mut limits = if self.limits.timeout_minutes.is_none()
+            && let Some(minutes) = default()?
+        {
+            limits(
+                &LimitsTable {
+                    timeout_minutes: Some(minutes),
+                    ..self.limits.clone()
+                },
+                endpoint.as_ref(),
+            )?
+        } else {
+            limits(&self.limits, endpoint.as_ref())?
+        };
         if !self.agent.subagents.is_empty() {
             ensure!(
                 !matches!(
