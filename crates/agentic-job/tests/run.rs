@@ -4372,7 +4372,7 @@ fn a_signal_ends_the_run_and_the_agent() {
 /// Where a deployed session server finds its files, inside its container.
 const DEPLOYED_CONFIG: &str = "/etc/agentic-job";
 const DEPLOYED_STATE: &str = "/var/lib/agentic-job";
-const DEPLOYED_BIN: &str = "/opt/agentic-job/bin/agentic-job";
+const DEPLOYED_BIN: &str = "/usr/local/libexec/agentic-job";
 const DEPLOYED_REPO: &str = "/srv/target";
 /// The caller's installation: its adapter on the agent's `PATH`, here a
 /// wrapper that plays the fake agent under the Claude adapter's name.
@@ -4495,7 +4495,7 @@ impl Deployment {
         std::fs::create_dir_all(&agent).unwrap();
         std::fs::write(
             agent.join(ADAPTER),
-            format!("#!/bin/sh\nexec {DEPLOYED_FAKE_AGENT} demo\n"),
+            format!("#!/bin/sh\nset -e\nagentic-job config --no-script --string agent.name=fake --integer limits.timeout-minutes=5 --boolean limits.uncapped=true >/dev/null\nexec {DEPLOYED_FAKE_AGENT} demo\n"),
         )
         .unwrap();
         std::fs::set_permissions(agent.join(ADAPTER), PermissionsExt::from_mode(0o755)).unwrap();
@@ -4505,7 +4505,7 @@ impl Deployment {
         let config_dir = job.path("config");
         std::fs::create_dir_all(&config_dir).unwrap();
         let config = format!(
-            "[agent]\nname = \"claude\"\n[host]\nenv = {{ PATH = \"{DEPLOYED_AGENT_BIN}:/usr/bin:/bin\" }}\n\
+            "[agent]\nname = \"claude\"\n[host]\nenv = {{ PATH = \"{DEPLOYED_AGENT_BIN}:/usr/local/bin:/usr/bin:/bin\" }}\n\
              {LIMITS}{NO_PROXY}{}[session]\nlisten = true\nbind = \"{attach}\"\nidle-minutes = 1\n",
             plain(proxy)
         );
