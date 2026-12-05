@@ -756,11 +756,11 @@ and the network step are the base branch's, and the head is data the
 agent reads. The register job's identity token names `review.yml` as its
 `job_workflow_ref`, so the broker, and a network step's federated identity,
 have to admit it: here the `any_workflow` entry narrowed to this repository
-([inference.md](inference.md#which-workflows-a-broker-admits)).
+([inference broker admission](inference-broker.md#which-workflows-a-broker-admits)).
 
 ## Another repository
 
-Another repository calls this workflow at a pinned commit:
+Another repository calls the published release of this workflow:
 
 ```yaml
 name: review
@@ -775,7 +775,7 @@ jobs:
     if: >-
       github.event_name == 'pull_request_target' ||
       (github.event.issue.pull_request && startsWith(github.event.comment.body, '/review'))
-    uses: cgwalters-forge/agentic-job/.github/workflows/review.yml@COMMIT
+    uses: cgwalters-forge/agentic-job/.github/workflows/review.yml@v0.6.16
     permissions:
       contents: read
       issues: read

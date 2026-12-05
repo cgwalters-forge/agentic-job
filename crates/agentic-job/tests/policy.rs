@@ -511,12 +511,62 @@ fn documented_proposals_request_fits_shipped_and_small_bounds() {
     }
 }
 
+#[test]
+fn documented_app_token_stays_in_trusted_publisher_steps() {
+    use yaml_rust2::YamlLoader;
+
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let guide = std::fs::read_to_string(root.join("docs/workflow.md")).unwrap();
+    let section = guide
+        .split("### Minting a GitHub App token in a trusted publisher\n")
+        .nth(1)
+        .unwrap()
+        .split("### Checking the token before the agent\n")
+        .next()
+        .unwrap();
+    let snippet = section.split("```yaml\n").nth(1).unwrap();
+    let snippet = snippet.split("```").next().unwrap();
+    let yaml = YamlLoader::load_from_str(snippet).unwrap().remove(0);
+    let steps = yaml["steps"].as_vec().unwrap();
+    assert_eq!(steps.len(), 2);
+    assert_eq!(
+        steps[0]["uses"].as_str(),
+        Some("actions/create-github-app-token@v3")
+    );
+    assert_eq!(steps[0]["id"].as_str(), Some("app-token"));
+    for (key, value) in [
+        ("app-id", "${{ secrets.APP_ID }}"),
+        ("private-key", "${{ secrets.APP_PRIVATE_KEY }}"),
+        ("owner", "${{ github.repository_owner }}"),
+        ("repositories", "${{ github.event.repository.name }}"),
+        ("permission-issues", "write"),
+    ] {
+        assert_eq!(steps[0]["with"][key].as_str(), Some(value));
+    }
+    assert!(steps[0]["with"]["skip-token-revoke"].is_badvalue());
+    assert_eq!(
+        steps[1]["env"]["GH_TOKEN"].as_str(),
+        Some("${{ steps.app-token.outputs.token }}")
+    );
+    assert!(
+        steps[1]["run"]
+            .as_str()
+            .unwrap()
+            .contains("agentic-job\" publish --policy")
+    );
+    for link in [
+        "https://github.github.com/gh-aw/reference/triggering-ci/",
+        "https://github.github.com/gh-aw/reference/auth/#using-a-github-app-for-authentication",
+    ] {
+        assert!(section.contains(link));
+    }
+}
+
 /// The getting-started caller and bounds, as the policy job would take
 /// them: its request fits its bounds, and its configuration, read from
-/// this source as `config` names it, composes with the scripted agent's
-/// inputs, while the default request cap is refused without a broker.
-/// The guide's real-agent change to that caller keeps its wiring and
-/// composes with a broker and a positive request cap.
+/// this source as `config` names it, composes with a real agent and a
+/// broker with a positive request cap. Comments need no publication secret;
+/// patch requests remain outside the guide's bounds.
 #[test]
 fn try_it_caller_fits_its_bounds_and_configuration() {
     use yaml_rust2::YamlLoader;
@@ -534,140 +584,90 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
             .unwrap()
     };
     let caller = block("```yaml\n");
-    // The real-agent change to that caller: its context and removed lines
-    // are the caller's, in order, and its added lines replace them.
-    let (mut removed, mut added) = (String::new(), String::new());
-    for line in block("```diff\n").lines() {
-        let sign = line.get(..1).unwrap_or_default();
-        assert!([" ", "-", "+"].contains(&sign), "not a diff line: {line:?}");
-        let text = &line[1..];
-        if sign != "+" {
-            removed += &format!("{text}\n");
-        }
-        if sign != "-" {
-            added += &format!("{text}\n");
-        }
-    }
-    assert_eq!(caller.matches(&removed).count(), 1, "{removed}");
-    let broker = caller.replacen(&removed, &added, 1);
     // Ordinary CI supplies the same digest-verified analyzer as ingress.
     // Lint the actual example, not a checked-in copy of the caller.
     if let Some(actionlint) = std::env::var_os("ACTIONLINT") {
         let temp = tempfile::tempdir().unwrap();
         let file = temp.path().join("agent.yml");
-        for text in [caller, &broker] {
-            std::fs::write(&file, text).unwrap();
-            let status = Command::new(&actionlint).arg(&file).status().unwrap();
-            assert!(status.success(), "actionlint refused {text}");
-        }
+        std::fs::write(&file, caller).unwrap();
+        let status = Command::new(&actionlint).arg(&file).status().unwrap();
+        assert!(status.success(), "actionlint refused {caller}");
     }
-    fn field<'a>(caller: &'a str, name: &str) -> &'a str {
-        caller
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(&format!("{name}: ")))
-            .unwrap_or_else(|| panic!("no input {name}"))
-            .trim_matches('"')
-    }
-    let input = |name: &str| field(caller, name);
     // The reusable workflow: an input's default, and the permissions its
     // agent job asks for, which GitHub refuses the whole call without.
     let workflow = std::fs::read_to_string(root.join(".github/workflows/agentic-job.yml")).unwrap();
     let workflow_yaml = YamlLoader::load_from_str(&workflow).unwrap().remove(0);
     let declared = &workflow_yaml["on"]["workflow_call"]["inputs"];
     assert!(!workflow_yaml["on"]["workflow_call"]["secrets"]["SAFE_OUTPUTS_PAT"].is_badvalue());
-    let mut calls = Vec::new();
-    for text in [caller, &broker] {
-        let caller_yaml = YamlLoader::load_from_str(text).unwrap().remove(0);
-        let secrets = caller_yaml["jobs"]["run"]["secrets"].as_hash().unwrap();
-        assert_eq!(secrets.len(), 1);
-        assert_eq!(
-            caller_yaml["jobs"]["run"]["secrets"]["SAFE_OUTPUTS_PAT"].as_str(),
-            Some("${{ secrets.SAFE_OUTPUTS_PAT }}")
-        );
-        for (key, value) in caller_yaml["jobs"]["run"]["with"].as_hash().unwrap() {
-            let key = key.as_str().unwrap();
-            assert!(!declared[key].is_badvalue(), "unknown caller input {key:?}");
-            let valid_type = match declared[key]["type"].as_str().unwrap() {
-                "string" => value.as_str().is_some(),
-                "boolean" => value.as_bool().is_some(),
-                "number" => value.as_i64().is_some() || value.as_f64().is_some(),
-                other => panic!("unhandled input type {other}"),
-            };
-            assert!(valid_type, "wrong type for {key:?}: {value:?}");
-        }
-        for (key, value) in declared.as_hash().unwrap() {
-            let key = key.as_str().unwrap();
-            if value["required"].as_bool() == Some(true) && value["default"].is_badvalue() {
-                assert!(
-                    !caller_yaml["jobs"]["run"]["with"][key].is_badvalue(),
-                    "missing required input {key:?}"
-                );
-            }
-        }
-        assert_eq!(
-            caller_yaml["jobs"]["run"]["uses"].as_str().unwrap(),
-            "cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT"
-        );
-        calls.push(caller_yaml);
-    }
-    // The change keeps the dispatch, permissions, task/run/target wiring,
-    // bounds and publication, and leaves partial runs unpublished.
-    let (scripted, brokered) = (&calls[0], &calls[1]);
-    assert_eq!(scripted["on"], brokered["on"]);
-    assert_eq!(
-        scripted["jobs"]["run"]["permissions"],
-        brokered["jobs"]["run"]["permissions"]
-    );
-    for (key, value) in scripted["jobs"]["run"]["with"].as_hash().unwrap() {
+    let caller_yaml = YamlLoader::load_from_str(caller).unwrap().remove(0);
+    let run = &caller_yaml["jobs"]["run"];
+    assert!(run["secrets"].is_badvalue());
+    let with = &run["with"];
+    let input = |name: &str| with[name].as_str().unwrap();
+    for (key, value) in with.as_hash().unwrap() {
         let key = key.as_str().unwrap();
-        if !["agent", "max-requests"].contains(&key) {
-            assert_eq!(&brokered["jobs"]["run"]["with"][key], value, "{key}");
+        assert!(!declared[key].is_badvalue(), "unknown caller input {key:?}");
+        let valid_type = match declared[key]["type"].as_str().unwrap() {
+            "string" => value.as_str().is_some(),
+            "boolean" => value.as_bool().is_some(),
+            "number" => value.as_i64().is_some() || value.as_f64().is_some(),
+            other => panic!("unhandled input type {other}"),
+        };
+        assert!(valid_type, "wrong type for {key:?}: {value:?}");
+    }
+    for (key, value) in declared.as_hash().unwrap() {
+        let key = key.as_str().unwrap();
+        if value["required"].as_bool() == Some(true) && value["default"].is_badvalue() {
+            assert!(!with[key].is_badvalue(), "missing required input {key:?}");
         }
     }
-    // Only the broker's address and audience are new: no `apply-partial`,
-    // and registration stays the workflow's default.
-    let mut new_inputs: Vec<&str> = brokered["jobs"]["run"]["with"]
-        .as_hash()
-        .unwrap()
-        .keys()
-        .map(|key| key.as_str().unwrap())
-        .filter(|key| scripted["jobs"]["run"]["with"][*key].is_badvalue())
-        .collect();
-    new_inputs.sort();
-    assert_eq!(new_inputs, ["inference-audience", "inference-url"]);
-    let default = |name: &str| {
-        workflow
-            .split(&format!("\n      {name}:\n"))
-            .nth(1)
+    assert_eq!(
+        run["uses"].as_str().unwrap(),
+        "cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16"
+    );
+    assert_eq!(input("agent"), "claude");
+    assert_eq!(input("kind"), "analysis");
+    assert_eq!(input("outputs"), "add_comment,noop");
+    assert_eq!(input("max-outputs"), "1");
+    assert_eq!(input("id"), "${{ github.run_id }}");
+    assert_eq!(input("repo"), "${{ github.repository }}");
+    assert_eq!(input("comment-target"), "${{ inputs.item }}");
+    assert!(
+        caller_yaml["on"]["workflow_dispatch"]["inputs"]["item"]["required"]
+            .as_bool()
             .unwrap()
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("default: "))
-            .unwrap()
-            .trim_matches('"')
-            .to_owned()
-    };
-    let permissions = |text: &str| -> Vec<String> {
-        let mut found: Vec<String> = text
-            .split("permissions:\n")
-            .nth(1)
-            .unwrap()
-            .lines()
-            .take_while(|line| {
-                let line = line.trim();
-                line.starts_with('#') || [": read", ": write"].iter().any(|v| line.ends_with(v))
-            })
-            .filter(|line| !line.trim().starts_with('#'))
-            .map(|line| line.trim().to_owned())
-            .collect();
-        found.sort();
-        found
-    };
-    // The agent job's reads, and the register job's identity token.
-    let job = |name: &str| workflow.split(&format!("\n  {name}:\n")).nth(1).unwrap();
-    let mut asked = [permissions(job("agent")), permissions(job("register"))].concat();
-    asked.sort();
-    assert_eq!(permissions(caller), asked);
-    assert!(!input("apply-environment").is_empty());
+    );
+    for key in [
+        "apply-environment",
+        "apply-partial",
+        "require-safe-outputs-pat",
+        "build-binary",
+    ] {
+        assert!(with[key].is_badvalue(), "unexpected caller input {key}");
+    }
+    let default = |name: &str| declared[name]["default"].as_str().unwrap().to_owned();
+    // Caller writes permit trusted comment publication, not agent writes.
+    // The reusable workflow downscopes the agent and isolates registration.
+    let permissions = &run["permissions"];
+    assert_eq!(permissions.as_hash().unwrap().len(), 5);
+    for (scope, level) in [
+        ("contents", "read"),
+        ("issues", "write"),
+        ("pull-requests", "write"),
+        ("actions", "read"),
+        ("id-token", "write"),
+    ] {
+        assert_eq!(permissions[scope].as_str(), Some(level));
+    }
+    let agent_permissions = &workflow_yaml["jobs"]["agent"]["permissions"];
+    assert_eq!(agent_permissions.as_hash().unwrap().len(), 4);
+    for scope in ["contents", "issues", "pull-requests", "actions"] {
+        assert_eq!(agent_permissions[scope].as_str(), Some("read"));
+    }
+    assert_eq!(
+        workflow_yaml["jobs"]["register"]["permissions"]["id-token"].as_str(),
+        Some("write")
+    );
     let temp = tempfile::tempdir().unwrap();
     let allow = temp.path().join("allow.toml");
     std::fs::write(
@@ -675,15 +675,16 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
         block("```toml\n").replace("OWNER/REPO", "example-org/example"),
     )
     .unwrap();
-    // `max-outputs` and `base` are left at the workflow's defaults.
+    // The explicit output cap fits the guide's bounds; base defaults to main.
     let output = policy(
         &allow,
         &[
             ("--repo", "example-org/example"),
             ("--clone-url", "https://github.com/example-org/example"),
+            ("--kind", input("kind")),
             ("--outputs", input("outputs")),
             ("--base", &default("base")),
-            ("--max-outputs", &default("max-outputs")),
+            ("--max-outputs", input("max-outputs")),
         ],
     );
     assert_eq!(
@@ -692,6 +693,31 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    let admitted: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(admitted["max_outputs"], 1);
+    assert_eq!(admitted["kind"], input("kind"));
+    let outputs = admitted["safe_outputs"].as_object().unwrap();
+    assert_eq!(outputs.len(), 2);
+    for name in ["add_comment", "noop"] {
+        assert_eq!(outputs[name]["max"], 1);
+    }
+    for (outputs, max_outputs) in [("create_pull_request", "1"), ("add_comment,noop", "2")] {
+        let output = policy(
+            &allow,
+            &[
+                ("--repo", "example-org/example"),
+                ("--clone-url", "https://github.com/example-org/example"),
+                ("--kind", input("kind")),
+                ("--outputs", outputs),
+                ("--base", &default("base")),
+                ("--max-outputs", max_outputs),
+            ],
+        );
+        assert!(
+            !output.status.success(),
+            "accepted {outputs} with cap {max_outputs}"
+        );
+    }
     let config = input("config")
         .strip_prefix(".agentic-job-source/")
         .expect("config is read from the pinned source");
@@ -716,11 +742,10 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
             .args(["--string", &format!("agent.name={agent}")])
             .args(["--integer", &format!("limits.max-requests={max_requests}")])
             .args(inference.iter().flat_map(|setting| ["--string", setting]))
-            // The workflow's defaults for the inputs the caller leaves out;
-            // without `inference-url` it passes no registration.
+            // Timeout is explicit; task and budget caps retain workflow defaults.
             .args([
                 "--integer",
-                &format!("limits.timeout-minutes={}", default("timeout")),
+                &format!("limits.timeout-minutes={}", input("timeout")),
             ])
             .args([
                 "--integer",
@@ -730,7 +755,8 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
             .output()
             .unwrap()
     };
-    let output = compose(input("agent"), input("max-requests"), &[]);
+    // Retain the model-free control and its refusal of an uncounted cap.
+    let output = compose("fake", "0", &[]);
     assert!(
         output.status.success(),
         "{}",
@@ -738,19 +764,17 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
     );
     // The workflow's default cap, as docs/workflow.md says: refused by the
     // policy job, naming the configuration keys.
-    let output = compose(input("agent"), &default("max-requests"), &[]);
+    let output = compose("fake", &default("max-requests"), &[]);
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("limits.max-requests"), "{stderr}");
-    // The changed caller, with synthetic stand-ins for its repository
-    // variables and the workflow's registration default, keeps a positive
-    // cap. Composition accepts the scripted zero for it too, uncapped, as
-    // docs/workflow.md warns: the guide's change is what sets the cap.
+    // Compose the actual caller with synthetic repository variables and
+    // the workflow's registration default. Zero remains a supported but
+    // uncapped control; the documented caller must retain a positive cap.
     let vars = std::collections::HashMap::from([
         ("${{ vars.INFERENCE_URL }}", "http://192.0.2.1:8080"),
         ("${{ vars.INFERENCE_AUDIENCE }}", "example-audience"),
     ]);
-    let with = &brokered["jobs"]["run"]["with"];
     let url = format!(
         "inference.url={}",
         vars[with["inference-url"].as_str().unwrap()]
@@ -761,11 +785,7 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
     );
     let register = format!("inference.register={}", default("inference-register"));
     let broker_compose = |max_requests: &str| {
-        let output = compose(
-            field(&broker, "agent"),
-            max_requests,
-            &[&url, &register, &audience],
-        );
+        let output = compose(input("agent"), max_requests, &[&url, &register, &audience]);
         assert!(
             output.status.success(),
             "{}",
@@ -785,12 +805,17 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
             composed["inference"]["register"].as_str(),
             Some("github-oidc")
         );
+        assert_eq!(composed["agent"]["name"].as_str(), Some(input("agent")));
+        assert_eq!(
+            composed["limits"]["timeout-minutes"].as_integer(),
+            Some(input("timeout").parse::<i64>().unwrap())
+        );
         composed["limits"]["max-requests"].as_integer().unwrap()
     };
-    assert_eq!(broker_compose(input("max-requests")), 0);
-    let cap = broker_compose(field(&broker, "max-requests"));
+    assert_eq!(broker_compose("0"), 0);
+    let cap = broker_compose(input("max-requests"));
     assert!(cap > 0);
-    assert_eq!(cap.to_string(), default("max-requests"));
+    assert_eq!(cap.to_string(), input("max-requests"));
 }
 
 /// Execute the documented local entrypoint, without a forge, model or host
@@ -798,7 +823,7 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
 #[test]
 fn documented_local_check_runs_and_refuses_an_out_of_bounds_request() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let guide = std::fs::read_to_string(root.join("docs/try-it.md")).unwrap();
+    let guide = std::fs::read_to_string(root.join("docs/contributing.md")).unwrap();
     assert!(guide.contains("cargo build --locked -p agentic-job --bin agentic-job\nPATH=\"$PWD/target/debug:$PATH\" sh docs/examples/local.sh\n"));
     let temp = tempfile::tempdir().unwrap();
     let examples = temp.path().join("docs/examples");

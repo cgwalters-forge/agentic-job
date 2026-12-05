@@ -73,6 +73,24 @@ in the latest review on the pull request and the log of the failing required
 check; read both before changing anything. A task that says "measure from a
 real CI log" means fetch one.
 
+### Local conformance recipe
+
+For contributor smoke testing, build from your reviewed checkout with stable
+Rust 1.88 or newer, Git and a C compiler/linker:
+
+```sh
+cargo build --locked -p agentic-job --bin agentic-job
+PATH="$PWD/target/debug:$PATH" sh docs/examples/local.sh
+```
+
+The [local script](examples/local.sh) loads [bounds](examples/local.toml),
+collects a fixed [noop request](examples/outputs.jsonl), and checks it without
+credentials, an agent, forge calls or host changes. Expect exit 0 and an accepted
+noop in the report at the printed temporary path. Inspect it, then remove that
+temporary directory if no longer needed. This tests the hand-back contract, not
+sandbox isolation or publication. The scripted-agent callers remain useful CI
+conformance fixtures; use the [getting-started guide](try-it.md) for real agents.
+
 ## Code conventions
 
 Rust uses `anyhow::Result`, `Context` for useful failure messages, and

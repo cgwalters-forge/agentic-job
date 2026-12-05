@@ -138,7 +138,7 @@ jobs:
     concurrency:
       group: label-review-${{ github.event.issue.number || github.event.pull_request.number }}
       cancel-in-progress: false
-    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
+    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
     permissions:
       contents: read
       id-token: write

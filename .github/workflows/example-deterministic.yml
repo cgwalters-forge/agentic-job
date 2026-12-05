@@ -94,8 +94,8 @@ jobs:
   # configuration; one output and a noop, within the bounds file; and the
   # environment holding SAFE_OUTPUTS_PAT, as policy refuses
   # create_pull_request without one. Another repository names it by the
-  # commit it has read:
-  #   uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
+   # published release (which pins the verified binary):
+   #   uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
   apply:
     needs: fmt
     uses: ./.github/workflows/agentic-job.yml # zizmor: ignore[self-repository] Call the reusable workflow from this revision.

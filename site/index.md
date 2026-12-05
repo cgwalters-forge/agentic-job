@@ -40,8 +40,9 @@ your tokens. agentic-job gives all three the same defence.
 - **Bounded tokens**
 
     The agent's forge token is read only and expires with the job. The
-    model key stays with a credential broker on another machine, which
-    hands each run a token good for that run alone.
+    default broker adapter keeps the model key on another machine and
+    hands each run a bounded token. Caller-provisioned bearer endpoints
+    have different [accounting and lifecycle limits](../docs/inference.md#current-support).
     [Which tokens reach what](../docs/workflow.md#which-tokens-reach-what)
 
 ## Try it in a workflow
@@ -70,9 +71,12 @@ with rootless containers, `/dev/kvm` and user namespaces, and
 agent runs. [Check runs on a separate runner](../docs/safe-outputs.md), then
 one apply job publishes the admitted outputs without executing agent code.
 
-The agent holds no forge write token or provider key; it does hold a read-only
-forge token and a run token. [Inference goes through a broker](../docs/inference.md)
-on another machine. [Credentialed MCP is refused](../docs/mcp.md) until an
+The default [broker adapter](../docs/inference-broker.md) keeps provider keys
+off the agent machine, but the agent holds a read-only forge token and a run
+token. A compatible generic bearer endpoint is another supported path;
+direct Copilot integration remains a gap. See the provider-neutral
+[inference support matrix](../docs/inference.md#current-support).
+[Credentialed MCP is refused](../docs/mcp.md) until an
 external proxy route is supported. Beyond GitHub, there is a
 [GitLab policy/check/apply path](../docs/gitlab.md), not yet a supported live
 agent pipeline, and [limited Forgejo publishing](../docs/safe-outputs.md#publishing-to-forgejo).

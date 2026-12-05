@@ -33,6 +33,16 @@ a caller, or change hosted defaults.
 
 ## The reusable workflow
 
+Pending the next release (not included in published v0.6.16), `prepare` and
+`run` accept a full lowercase 40-character commit SHA or an exact `vX.Y.Z`
+action ref. Version tags resolve in `github.action_repository`, never the
+calling repository, including annotated tags; an empty ref uses the local
+action checkout's HEAD. Other refs, unresolved tags and API failures are refused.
+The resolved commit must equal the trusted policy upload's `source_sha`.
+All workflow and action pieces must select the same commit. This does not change
+artifact-ID trust, binary source/digest/attestation checks, or the separately
+SHA- and image-pinned secure-host forwarder.
+
 Repository paths in GitLab bounds and the `policy`, `check` and `apply` CLI
 path accept two or more components (`group/subgroup/project`). GitHub and
 Forgejo require exactly `owner/name`. Components use ASCII letters, digits,

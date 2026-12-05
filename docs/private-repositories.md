@@ -201,4 +201,4 @@ the inference service's access and retention, including the detection
 model `check.yml` sends the proposed comment to when
 `AGENTIC_JOB_DETECT_MODEL` is set. And the broker has to admit the
 caller's own workflow file, which its identity token names
-([inference](inference.md#which-workflows-a-broker-admits)).
+([inference broker admission](inference-broker.md#which-workflows-a-broker-admits)).

@@ -33,8 +33,8 @@ jobs:
     # one, since GitHub keeps one pending run per group.
     concurrency:
       group: agent-item-${{ github.event.issue.number }}
-    # Another repository names the workflow by the commit it has read:
-    #   uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
+    # Another repository uses the published release and its verified binary:
+    #   uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
     uses: ./.github/workflows/agentic-job.yml # zizmor: ignore[self-repository] Call the reusable workflow from this revision.
     secrets:
       SAFE_OUTPUTS_PAT: ${{ secrets.SAFE_OUTPUTS_PAT }}

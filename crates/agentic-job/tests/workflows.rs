@@ -1485,6 +1485,15 @@ fn actions_refuse_source_skew_before_using_policy() {
     let upper = head.to_uppercase();
     let newline = format!("{head}\n");
     let plain = tempfile::tempdir().unwrap();
+    for tree in [dir.path(), plain.path()] {
+        std::fs::create_dir(tree.join("prepare")).unwrap();
+        std::fs::create_dir(tree.join("secure-host")).unwrap();
+        std::fs::copy(
+            root().join("secure-host/binary.sh"),
+            tree.join("secure-host/binary.sh"),
+        )
+        .unwrap();
+    }
     for (sha, action_ref, action_path, ok) in [
         (Some(head), "", dir.path(), true),
         (Some(other.as_str()), "", dir.path(), false),
@@ -1493,6 +1502,7 @@ fn actions_refuse_source_skew_before_using_policy() {
         (Some(head), other.as_str(), dir.path(), false),
         (Some(head), "", plain.path(), false),
         (Some(head), "main", plain.path(), false),
+        (Some(head), "main", dir.path(), false),
         (None, "", dir.path(), false),
         (Some(""), "", plain.path(), false),
         (Some(upper.as_str()), "", dir.path(), false),
@@ -1511,8 +1521,11 @@ fn actions_refuse_source_skew_before_using_policy() {
                 &[
                     ("JOB_DIR", path(dir.path())),
                     ("ACTION_REF", action_ref),
-                    ("GITHUB_ACTION_PATH", path(action_path)),
-                    ("GIT_CEILING_DIRECTORIES", path(dir.path())),
+                    ("GITHUB_ACTION_PATH", path(&action_path.join("prepare"))),
+                    (
+                        "GIT_CEILING_DIRECTORIES",
+                        path(dir.path().parent().unwrap()),
+                    ),
                 ],
             );
             assert_eq!(
@@ -1520,6 +1533,101 @@ fn actions_refuse_source_skew_before_using_policy() {
                 ok,
                 "{file} {sha:?} {action_ref}: {result:?}"
             );
+        }
+    }
+}
+
+#[test]
+fn actions_resolve_exact_version_tags_without_git() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::create_dir(dir.path().join("prepare")).unwrap();
+    std::fs::create_dir(dir.path().join("secure-host")).unwrap();
+    std::fs::copy(
+        root().join("secure-host/binary.sh"),
+        dir.path().join("secure-host/binary.sh"),
+    )
+    .unwrap();
+    let sha = "a".repeat(40);
+    std::fs::write(
+        dir.path().join("run.json"),
+        serde_json::json!({"source_sha":sha}).to_string(),
+    )
+    .unwrap();
+    executable(
+        &dir.path().join("gh"),
+        r##"#!/bin/bash
+printf '%s\n' "$*" >> "$CALLS"
+if [ "$MODE" = failure ]; then
+  echo 'HTTP/2.0 500 secret-credential' >&2
+  exit 1
+fi
+case "$*" in
+  'api repos/example-org/actions/git/ref/tags/v1.2.3')
+    jq -n --arg mode "$MODE" --arg sha "$SHA" '{ref:"refs/tags/v1.2.3",object:{type:(if ($mode | startswith("annotated")) then "tag" elif $mode == "invalid-type" then "tree" else "commit" end),sha:(if $mode == "mismatch" then "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" elif $mode == "malformed" then "bad" else $sha end)}}' ;;
+  'api repos/example-org/actions/commits/v1.2.3')
+    [ "$MODE" != annotated-failure ] || exit 1
+    jq -n --arg mode "$MODE" --arg sha "$SHA" '{sha:(if $mode == "annotated-mismatch" then "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" else $sha end)}' ;;
+  *) exit 1 ;;
+esac
+"##,
+    );
+    let search = format!("{}:/usr/bin:/bin", dir.path().display());
+    for file in ["prepare/action.yml", "run/action.yml"] {
+        let doc = definition(file);
+        let step = named_step(&doc, "The policy call is this action's commit");
+        assert_eq!(
+            step["env"]["ACTION_REPOSITORY"].as_str(),
+            Some("${{ github.action_repository }}")
+        );
+        for (action_ref, repository, mode, ok, calls) in [
+            ("v1.2.3", "example-org/actions", "match", true, 1),
+            ("v1.2.3", "example-org/actions", "annotated", true, 2),
+            (
+                "v1.2.3",
+                "example-org/actions",
+                "annotated-mismatch",
+                false,
+                2,
+            ),
+            (
+                "v1.2.3",
+                "example-org/actions",
+                "annotated-failure",
+                false,
+                2,
+            ),
+            ("v1.2.3", "example-org/actions", "mismatch", false, 1),
+            ("v1.2.3", "example-org/actions", "malformed", false, 1),
+            ("v1.2.3", "example-org/actions", "invalid-type", false, 1),
+            ("v1.2.3", "example-org/actions", "failure", false, 1),
+            ("v1.2.4", "example-org/actions", "match", false, 1),
+            ("main", "example-org/actions", "match", false, 0),
+            ("v1.2.3\n", "example-org/actions", "match", false, 0),
+            ("v1", "example-org/actions", "match", false, 0),
+            ("v1.2.3", "", "match", false, 0),
+            ("v1.2.3", "../actions", "match", false, 0),
+        ] {
+            let log = dir.path().join("calls");
+            std::fs::write(&log, "").unwrap();
+            let result = run_step(
+                file,
+                "The policy call is this action's commit",
+                dir.path(),
+                &[
+                    ("JOB_DIR", path(dir.path())),
+                    ("ACTION_REF", action_ref),
+                    ("ACTION_REPOSITORY", repository),
+                    ("GITHUB_REPOSITORY", "untrusted/caller"),
+                    ("GITHUB_ACTION_PATH", path(&dir.path().join("prepare"))),
+                    ("PATH", &search),
+                    ("MODE", mode),
+                    ("SHA", &sha),
+                    ("CALLS", path(&log)),
+                ],
+            );
+            assert_eq!(result.status.success(), ok, "{file} {mode}: {result:?}");
+            assert_eq!(std::fs::read_to_string(log).unwrap().lines().count(), calls);
+            assert!(!String::from_utf8_lossy(&result.stderr).contains("secret-credential"));
         }
     }
 }

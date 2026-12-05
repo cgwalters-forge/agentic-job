@@ -1,6 +1,28 @@
-# Inference through a broker
+# Inference endpoints and providers
 
 > This text is LLM generated.
+
+The core product should let a caller choose **GitHub Copilot or a generic
+inference endpoint**, without requiring a particular broker or Tailscale.
+That is the integration target, not a claim that both paths work today.
+Provider/API compatibility, authentication and runtime support are separate
+from network transport. A tailnet can supply a route; it does not authenticate
+an inference request or isolate a credential from the agent.
+
+## Current support
+
+| Path | What this checkout supports |
+| --- | --- |
+| Generic endpoint with an existing bearer | `token-file` skips broker registration and lifecycle calls. The endpoint must speak the selected agent's API. The bearer is agent-readable; there is no `run` request accounting or revocation. See [configuration](#generic-endpoint-configuration). |
+| Broker-managed endpoint | `github-oidc` and `plain` speak the existing broker run API. The reusable workflow defaults to `github-oidc`; the shipped dispatch preflight accepts only that registration mode. See the separate [broker guide](inference-broker.md). |
+| Direct provider API key | Refused in runner mode; retained proxy code is not an available hardened path. See [API keys](#a-provider-api-key). |
+| GitHub Copilot / GitHub-billed inference | The retained `inference-provider: github` path selects `api-key` and is refused. A secure Copilot integration is a gap, not an instruction to pass a billing token to the agent. See [GitHub billing](#github-billing). |
+| Credentialless endpoint-only client | Not implemented by these docs; identity, accounting and off-agent lifecycle work remain open. |
+
+The broker is an existing adapter, not an intrinsic prerequisite of the core
+product. Its API, admission and deployment instructions live in
+[Inference broker operations](inference-broker.md), including optional Tailscale
+transport. The same-UID boundary below applies to every provider and transport.
 
 ## Current boundary (5 November 2026)
 
@@ -37,25 +59,6 @@ second user. Do not reintroduce one to work around runner-mode refusals. What ru
 [hardening epic](https://github.com/cgwalters-forge/tracker/issues/1311)
 tracks caller migrations and missing deployment proof.
 
-## What a broker provides
-
-The existing client speaks
-[praxis-credential-broker](https://github.com/cgwalters-bot/praxis-credential-broker)'s
-token-based API. Runtime configuration supplies its root URL (`inference-url`),
-not a hard-coded deployment address. Default agent routes are `/anthropic`
-(Claude Code), `/v1` (opencode) and `/mistral/v1/chat/completions` (Vibe).
-`anthropic-url` and `openai-url` can select the first two routes, not Vibe's.
-
-`POST /v1/runs` returns 201 with a token and usage record. `GET` and `DELETE
-/v1/runs/self` read usage and end the run. Broker policy owns admission, caps,
-expiry and provider credential injection. Reachability is not authentication.
-An approved credentialless identity/lifecycle contract is future work in
-[broker#60](https://github.com/cgwalters-bot/praxis-credential-broker/issues/60).
-Source-address binding is research, not an approved or verified deployment.
-It needs authenticated per-job identity, preserved peers, refusal of shared or
-rewritten identities, bounded accounting, expiry and trusted off-agent revocation.
-Moving the lifecycle token into same-UID `run` memory would not meet that goal.
-
 ## What `run` does
 
 `[inference] url` requires an explicit `register`; without a URL the other
@@ -68,34 +71,12 @@ inference settings are refused. Current modes are:
 | `token-file` | Read a bearer from an absolute path; no accounting or revocation by `run`. A request cap is refused. Not an isolation mechanism. |
 | `api-key` | Refused by `run --runner-home` and the reusable agent job. |
 
-The reusable workflow defaults to `github-oidc`. Its separate `register` job has
-`id-token: write`; the agent job has none. The check call also grants OIDC for
-its separate detector job; see the [full permission inventory](workflow.md).
-`agentic-job register` emits a job
-output passed to `agent.yml` as the secret `INFERENCE_RUN_TOKEN`. Debug logging
-can disclose job outputs, so registration refuses debug mode. If the agent
-never takes over, the broker must expire the run; rerun all jobs, not only the
-agent job with an ended token ([workflow](workflow.md#the-run-token)).
-
 `run` holds the token in memory and writes it into agent configuration. These
-are agent-readable locations. Legacy token probes do not run with
-`--runner-home`. `GET /v1/runs/self` supplies the request count (`requests` plus
-`unmetered`) every five seconds. Six failed polls make accounting unavailable;
-a run with `max-requests` stops. Each poll has a 30-second timeout plus the
-five-second wait: detection is bounded by 210 seconds plus scheduling delay.
-This is not a broker-side hard spending cap.
-
-Registration and cleanup make up to four attempts for unanswered requests, 429
-and 5xx, three seconds apart. A 404 is a failure, not a tokenless broker. HTTP clients
-ignore the job's `HTTP_PROXY` and follow no redirects. `identity-proxy`, where
-used by trusted registration, is CONNECT-only for an HTTPS identity request,
-not an inference forwarder.
-
-At finish `run` sends `DELETE /v1/runs/self`. A 401 means the broker lost or
-revoked the run: even an apparently successful turn fails (exit 1, or partial
-exit 3 when retaining a change), classified `inference_unreachable`. Failure
-to end a still-live run leaves nothing to upload. `token-file` has no cleanup
-API. Same-UID interference can stop cleanup; expiry must not rely on `run` alone.
+are agent-readable locations, not credential isolation. Legacy token probes do
+not run with `--runner-home`. Broker-backed modes have
+[accounting and cleanup semantics](inference-broker.md#accounting-and-cleanup),
+including failure when the broker no longer knows the run token at finish.
+`token-file` has neither lifecycle nor cleanup API.
 
 Runtime endpoint **host:port literals** in hand-backs become `<inference-address>`;
 logs and transcripts redact those configured literals too. A URL rendered
@@ -113,43 +94,56 @@ observe upstream 429 responses. Both are refused in runner mode, so this is
 not an available runner-only control. The retained local-proxy implementation
 is not an invitation to enable it.
 
-## Registering without proof
+## Generic endpoint configuration
 
-`plain` sends `POST /v1/runs` with no Authorization or body and `x-run-id:
-NAME`, up to 128 letters, digits, `.`, `_` and `-`. Broker `unproven` admission
-is absent by default. Without it, registration fails with 401. Names remain
-taken until a day after expiry; a 409 is not retried. Ambiguous retry responses
-can leave a registration whose token was never received; expiry owns cleanup.
+For an already provisioned endpoint, standalone caller TOML can select
+registration-free bearer use. This is a configuration fragment, not a full
+host/setup recipe:
 
-An agent able to reach this registration route can register another run and
-reset its per-run cap. Broker-wide quotas and job timeout are the remaining
-bounds. `plain` is not the future credentialless identity contract, and the
-refused `front` mode must not be revived to paper over this gap.
+```toml
+[inference]
+url = "https://inference.example:443"
+register = "token-file"
+token-file = "/run/inference/token"
+openai-url = "https://inference.example:443/v1"
 
-## Fronting the broker
+[limits]
+budget = 500 # AIC (hundredths of a dollar): USD 5.00
+```
 
-`inference.front = true` is refused with `--runner-home`: its upstream token
-would live in same-UID supervisor memory, and the legacy sandbox-UID network
-rules would not isolate it. Do not deploy a local replacement proxy. External
-credential injection and lifecycle ownership belong to broker#60 and #2999.
+Choose the API route for the selected agent: `openai-url` for opencode,
+`anthropic-url` for Claude Code. Without overrides, the routes are `/v1` and
+`/anthropic` under `url`; Vibe uses `/mistral/v1/chat/completions` and has no
+such route override. An arbitrary API or model is not automatically compatible.
+Do not set `inference.provider`: that field belongs to the refused `api-key`
+mode, not endpoint protocol selection.
+
+The token file must be absolute; after trimming whitespace its bearer must
+contain 16–4096 ASCII letters, digits or `._~+/=-`. `run` reads it and supplies
+it to the agent; a provider master key in that file would still be exposed to the
+same UID. Use only authority deliberately granted to this run, never a secret
+whose isolation is required. This is not a credentialless launch recipe.
+Endpoint ownership must supply expiry, revocation and any hard spending cap.
+
+Remove `limits.max-requests`: this mode cannot count requests and refuses that
+cap. Keep a budget and timeout, but agent-reported usage is not trusted
+endpoint-side accounting. In a reusable-workflow caller the corresponding
+inputs are `inference-register: token-file`, `inference-token-file`,
+`inference-url` and `max-requests: "0"` with `budget-usd: "5.00"`; provisioning the file
+and network route is caller-owned. The shipped dispatch preflight does not
+accept this mode. Vibe requires a request cap, so this no-accounting mode is
+not a Vibe recipe. No live generic endpoint is verified by this example.
+
+`inference.front = true` remains refused in runner mode: moving an upstream
+credential into a same-UID local proxy would not isolate it. Do not use a
+local replacement proxy to bypass this boundary.
 
 ## Which workflows a broker admits
 
-The existing broker's token policy supports `called_workflows` (the reusable
-workflow ref/commit and caller repository IDs) and `any_workflow` (repository
-or owner scope). Pins and admitted workflow commits must move together.
-An agent job composed in the caller's own file does not have the reusable
-workflow's `job_workflow_ref`; its **separate registration job** needs admission.
-Repository-wide admission is broader than admitting one workflow and remains
-an operator decision ([tracker#452](https://github.com/cgwalters-forge/tracker/issues/452)).
-Do not grant OIDC to the agent job to make admission succeed.
-
-For runner network enforcement, enable the existing `egress.write-policy`:
-without it, the runner is not held to the proxy allowlist. Its Actions-service
-write exceptions mean even this is not private-source confinement. A tailnet
-IPv4 endpoint can be selected through `egress.direct`; the egress proxy itself
-refuses private, loopback and tailnet destinations. Keep network joins trusted
-and before host lockdown, with no credential left readable afterwards.
+See [broker admission](inference-broker.md#which-workflows-a-broker-admits)
+for the existing adapter's policy and pin requirements. This compatibility
+link also serves older caller comments; admission is not a universal endpoint
+requirement.
 
 ## Prompt caching
 
@@ -163,9 +157,11 @@ tests alone do not verify provider caching or real-agent streaming.
 
 ## How the default was chosen
 
-The workflow defaults to token-based `github-oidc`, not tokenless admission.
-The binary has no default registration mode. Non-GitHub callers need an
-explicit supported identity contract; do not substitute a local provider key.
+The workflow defaults to the existing broker's token-based `github-oidc`
+adapter, not tokenless admission. The binary has no default registration mode.
+This is current adapter behavior, not a requirement that every future provider
+use that broker. Non-GitHub callers need an explicit supported identity contract;
+do not substitute a local provider key.
 
 ## A provider API key
 
@@ -191,4 +187,6 @@ an older two-user/API-key topology and do not verify this boundary.
 `inference-provider: github` implies `api-key` and is refused by the runner
 workflow. A Copilot-capable token is still a credential that pays for inference.
 Do not grant `copilot-requests: write` or pass that token into the agent job.
-Externally owned billing/injection requires its own verified broker contract.
+Externally owned billing and credential injection need a verified integration
+that preserves this boundary; a particular broker or private transport is not
+the product requirement.

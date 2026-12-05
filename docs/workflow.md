@@ -2,19 +2,20 @@
 
 > This text is LLM generated.
 
-Pin the reusable workflow to a published `vMAJOR.MINOR.PATCH` tag to use
+Pin the whole reusable workflow to the published `v0.6.16` tag to use
 that release's static Linux binaries. Policy resolves the tag to its own
 workflow commit, verifies that the release manifest is attested by
 `release.yml` on main at that commit, and checks the manifest's commit, source
 digest and SHA-256 checksums before handing the binaries to the other jobs by
 artifact ID. A release editor who replaces assets and checksums cannot forge
 that attestation. Missing assets or mismatches stop the run; they do not fall
-back to a build. Use a new release for this path: older releases lack the
+back to a build. v0.6.16 contains this verifier; older releases may lack the
 attested, commit-bound manifest and policy object. Release publishing uploads
 all assets to a draft before publication locks an immutable release.
 
 Branch and full-commit pins retain the source-addressed, attested download/build
-path; `build-binary: true` still forces a build. No caller ref selects a release.
+path; `build-binary: true` still forces a build. No caller ref selects a release
+on that source-addressed path.
 Tagged downloads avoid the roughly 1.5-minute per-run compile described in
 issue #606; actual savings depend on download and runner setup time, not measured
 by the local tests.
@@ -435,12 +436,19 @@ own workflow's. `prepare` and `run` refuse, before they use the policy
 upload, one whose commit is not their own: their ref when it is pinned
 by a full commit, otherwise the HEAD of the checkout they run from.
 
+Remote tagged `prepare`/`run` action calls have a source-SHA binding bug in
+v0.6.16; a fix needs a later release. Keep composed callers on a full SHA,
+not `@v0.6.16` action refs. The example below uses the released source's full
+SHA, `2b937aaac81da06d8bff5f317e58df6ad7063e1e`, consistently for all pieces;
+this does not claim that the tag's composed-action path is fixed. Whole
+`agentic-job.yml` calls use the supported release-tag path instead.
+
 The jobs of a caller, with a privileged step before the agent and a step
 after it, inside a workflow declaring string inputs `item`, `task` and
 `repo`. Here `item` is an existing issue number in `repo`, which is also
 the calling repository. The bounds must allow `analysis` and
-`add_comment,noop`, as the shipped bounds do; the [Try it](try-it.md) guide's minimal
-pull-request-only bounds do not. `example-org/network-join` stands in for whichever action
+`add_comment,noop`, as the shipped bounds and [getting-started guide](try-it.md)
+do. `example-org/network-join` stands in for whichever action
 of yours needs root, pinned by commit. The agent is the runner's user,
 so this job holds no `id-token`, and it runs the scripted agent, which
 registers nothing. A real agent behind a broker gets its run token from a
@@ -453,7 +461,7 @@ through a reusable workflow's call: such a caller calls
 ```yaml
 jobs:
   policy:
-    uses: cgwalters-forge/agentic-job/.github/workflows/policy.yml@COMMIT
+    uses: cgwalters-forge/agentic-job/.github/workflows/policy.yml@2b937aaac81da06d8bff5f317e58df6ad7063e1e
     permissions:
       contents: read
       actions: read
@@ -466,7 +474,7 @@ jobs:
       max-outputs: "1"
       comment-target: ${{ inputs.item }}
       allow: .github/agentic-job/allow.toml
-      # The hardening for hosted ubuntu-26.04, from agentic-job at COMMIT.
+      # The hardening for hosted ubuntu-26.04, from the same pinned source.
       config: .agentic-job-source/.github/agentic-job/hosted.toml
       agent: fake
       fake-profile: comment
@@ -549,7 +557,7 @@ jobs:
       contents: read
       actions: read
       id-token: write
-    uses: cgwalters-forge/agentic-job/.github/workflows/check.yml@COMMIT
+    uses: cgwalters-forge/agentic-job/.github/workflows/check.yml@2b937aaac81da06d8bff5f317e58df6ad7063e1e
     with:
       policy: ${{ toJSON(needs.policy.outputs) }}
       safe-outputs-artifact-id: ${{ needs.agent.outputs.safe-outputs-artifact-id }}
@@ -558,7 +566,7 @@ jobs:
   apply:
     needs: [policy, agent, check]
     if: ${{ always() && needs.policy.result == 'success' }}
-    uses: cgwalters-forge/agentic-job/.github/workflows/apply.yml@COMMIT
+    uses: cgwalters-forge/agentic-job/.github/workflows/apply.yml@2b937aaac81da06d8bff5f317e58df6ad7063e1e
     permissions:
       contents: read
       issues: write
@@ -646,24 +654,10 @@ workflow's for the broker.
 
 ### Migrating from the Tailscale inputs
 
-`tailscale-oauth-client-id`, `tailscale-audience` and `tailscale-tags`
-are gone, and so is the workflow's own `tailscale/github-action` step.
-A caller that joined a tailnet with them now writes its agent job as
-above, with a network join in register as well as before secure-host in
-the agent job. Use an action of your own choosing, pinned by commit;
-the agent job's join must need no identity token or long-lived secret.
-A copy of `agentic-job.yml` kept for such a step is no longer needed,
-nor a variable set in place of `job.workflow_*`: the policy call's
-`source-repository` and `source-sha` outputs name the source. A caller
-that set none of them changes nothing. Join without the network's DNS;
-`sandbox setup` refuses a resolver on the tailnet.
-
-A composed caller registers in its own job, not in the agent job, which
-must have no `id-token`. Its registration identity no longer names
-`agentic-job.yml` as `job_workflow_ref`, so a `called_workflows` entry for
-that file no longer matches. The broker must admit the registering
-workflow instead
-([inference admission](inference.md#which-workflows-a-broker-admits)).
+These removed inputs affect only callers choosing that transport. See the
+[broker guide's migration instructions](inference-broker.md#migrating-from-the-tailscale-inputs)
+for network joins and the registering workflow's changed admission identity.
+Tailscale is not a core inference prerequisite.
 
 ### Migrating an agent job of your own off secure-host's agent steps
 
@@ -1063,7 +1057,7 @@ jobs:
           if-no-files-found: error
   apply:
     needs: proposals # uploads outputs.jsonl as board-proposals
-    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
+    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
     permissions:
       contents: read
       issues: write # apply may post the allowed comments
@@ -1081,7 +1075,7 @@ jobs:
 
 Copy the [shipped bounds file](../.github/agentic-job/allow.toml) to the path
 above, set its `repos` and the call's `repo` to your public repository, and
-replace `COMMIT` with a reviewed commit. Put these jobs in a workflow with
+keep the published release pin. Put these jobs in a workflow with
 your chosen trigger. The producer above sends a noop; replace it with your
 job's requests. For comments, set `comment-target` to an existing issue number.
 `add_comment,noop` is within the shipped bounds; `create_issue` requires your
@@ -1113,90 +1107,29 @@ The guide includes the reviewed source pin, hosted configuration, fork
 publisher and manual dispatch. For other triggers see the
 [event-triggered callers](#event-triggered-callers).
 
-The following call shows what changes for a broker-backed Claude run on a
-disposable self-hosted runner. Inputs are declared in the
-[reusable workflow](../.github/workflows/agentic-job.yml).
-
-```yaml
-jobs:
-  run:
-    uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
-    permissions:
-      contents: read
-      issues: read
-      pull-requests: read
-      actions: read
-      id-token: write
-    secrets:
-      SAFE_OUTPUTS_PAT: ${{ secrets.SAFE_OUTPUTS_PAT }}
-    with:
-      id: ${{ inputs.item }}
-      task: ${{ inputs.task }}
-      repo: ${{ inputs.repo }}
-      allow: .github/agentic-job/allow.toml
-      # Yours, for the runner below: a copy of hosted.toml, adjusted.
-      config: .github/agentic-job/runner.toml
-      agent: claude
-      agent-runner: '["self-hosted", "my-label"]'
-      inference-url: ${{ vars.INFERENCE_URL }}
-      inference-audience: ${{ vars.INFERENCE_AUDIENCE }}
-      apply-environment: agent-apply
-      apply-partial: true
-```
-
-`runner.toml` is a file of the calling repository, not one this
-repository ships: the [generic hosted config](examples/hosted.toml) is
-for GitHub's hosted `ubuntu-26.04`, and another runner image listens on
-other sockets, each of which `agentic-job sandbox check` names.
-Name the workflow by a commit you have read, not by a branch. The binary
-is built from that same commit, so the pin covers both. Never pass
-`secrets: inherit`: pass only the declared apply credential alias you use.
+Choose inference using the [current support matrix](inference.md#current-support).
+The core integration target is Copilot or a compatible generic endpoint;
+current support and credential refusals still apply. The existing
+[broker-backed caller example](inference-broker.md#broker-backed-caller-example)
+is one adapter-specific deployment, not the core product's setup contract.
 
 ### Real agent checklist
 
-For now a real agent in this workflow needs a broker: the agent job
-refuses a provider's API key (`inference-register: api-key`) and GitHub's
-billing (`inference-provider: github`, which sets `api-key`), as
-[above](#running-it-on-github). Those retained legacy modes are not a supported
-second-user workaround ([inference.md](inference.md#a-provider-api-key)).
+The reusable workflow defaults to the existing broker adapter; it also exposes
+the caller-provisioned `token-file` mode described in the
+[inference guide](inference.md#generic-endpoint-configuration). That mode has
+no request accounting or lifecycle. The agent job refuses provider API keys
+and the retained GitHub-billed mode; neither a second user nor a transport
+change bypasses that [boundary](inference.md#a-provider-api-key).
 Opencode also needs
 its `model`, which has no default.
 
-Before replacing `agent: fake` with a broker, ask the inference and network
-operator for the following. The broker must implement the
-[registration and lifecycle API](inference.md#what-a-broker-provides).
-Hosted Ubuntu alone cannot reach a private proxy.
-Coming from [Getting started](try-it.md#4-choose-the-next-step), apply its
-change to that caller rather than copying [the call above](#a-caller): that
-one reads `inputs.item` and `inputs.repo`, which the task-only dispatch does
-not define, and opts into `apply-partial`, which inference does not need.
+For broker-backed inference, follow the separate
+[deployment checklist](inference-broker.md#deployment-checklist) for URL,
+audience, admission and network routes. For a generic bearer endpoint, use
+the [caller-owned configuration](inference.md#generic-endpoint-configuration)
+and its different cap/lifecycle constraints. In either case:
 
-- **Proxy URL and audience:** set repository variables `INFERENCE_URL` and
-  `INFERENCE_AUDIENCE`, and pass them as `inference-url` and
-  `inference-audience`. These are addresses/identity names, not secrets.
-  Keep `inference-register: github-oidc`: no repository secret or provider
-  API key is needed for inference in this mode.
-- **A network route:** either disposable self-hosted runners on
-  the proxy's network, or a composed caller that joins it in both the
-  register job and the agent job (before `secure-host`)
-  ([above](#the-pieces-and-an-agent-job-of-your-own)), with whatever that
-  network's operator issues for it. Of the register and agent pair, the
-  register job alone has an identity token; the agent job must join
-  without one. The [optional detector](#optional-threat-detection), a
-  separate job of check, has its own `id-token: write` and registers its
-  own run when `AGENTIC_JOB_DETECT_MODEL` is set, from a hosted runner that
-  then also needs a route to the broker. For example, `review.yml`'s
-  [network step](review.md#configuration) mints a single-use join key in
-  register and passes it as a secret to the agent job.
-- **Broker admission:** the broker operator must enable a `called_workflows`
-  policy entry for `cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml`,
-  the exact commit pinned by the caller (`job_workflow_sha`), and the calling
-  repository's numeric id (not just its name). If detection is enabled,
-  `check.yml` needs its own entry at the same SHA and caller repository ID.
-  Update the applicable entries whenever the workflow pin changes.
-  An agent job of your own is your workflow's, not
-  a called one: its separate register job needs broker admission for the
-  workflow it runs in. See [inference admission](inference.md#which-workflows-a-broker-admits).
 - **Agent programs and limits:** `agent: claude` defaults to
   `@agentclientprotocol/claude-agent-acp@0.88.0` (the ACP adapter, which brings
   the Claude Agent SDK); `agent: opencode` defaults to `opencode-ai@1.18.35`.
@@ -1206,11 +1139,11 @@ not define, and opts into `apply-partial`, which inference does not need.
   Linux with glibc: setup refuses another OS or CPU before it changes
   anything, but does not detect musl. Set `npm` to exact
   `NAME@VERSION` pins to install with npm instead; those do not pin
-  their transitive dependencies. Choose `model`, `max-requests`,
-  `budget` and `timeout` with the operator. Replace the scripted caller's
-  `max-requests: "0"` with the default `"150"` or another positive cap:
-  composition accepts a zero for a brokered agent with a budget, and the
-  run then has no request cap.
+  their transitive dependencies. Choose `model`, `budget` and `timeout` with
+  the operator. For a brokered agent, replace the scripted caller's
+  `max-requests: "0"` with the default `"150"` or another positive cap;
+  zero with a budget is accepted but has no request cap. For `token-file`,
+  keep zero: a request cap is refused because nothing counts it.
 
     `agent: vibe` installs `mistral-vibe==2.26.1` into a root-owned Python
     virtual environment before hardening; it does not use the `npm` input.
@@ -1223,13 +1156,9 @@ not define, and opts into `apply-partial`, which inference does not need.
     price in Vibe, so its local `budget` cannot be the only cap. The existing
     timeout, request-count and subagent limits still apply.
 
-The policy job validates the effective configuration, including overrides
-of the caller's `config`, before starting the agent machine. After the
-caller's own steps, the agent job's `Check inference proxy reachability`
-step makes a TCP connection to the effective proxy URL as the runner user,
-before secure-host. This control sends no credentials
-and proves only reachability, not broker admission or model availability.
-A failure names the missing network route rather than blaming sandbox rules.
+The policy job validates effective configuration before starting the agent
+machine. The pre-setup TCP reachability check proves neither authentication
+nor model availability; see the [broker deployment checks](inference-broker.md#deployment-checklist).
 
 ### First-run walkthrough (8 November 2026)
 
@@ -1380,57 +1309,19 @@ starts; the message names the input `max-requests`, which sets
 inference proxy, the scripted agent's for one, passes `max-requests:
 "0"` and keeps `budget`.
 
-**Inference**, for a real agent: `inference-url`, a broker's address
-(such as `http://ADDRESS:PORT`) or, with `api-key`, the provider's API
-root (such as `https://api.anthropic.com`), and how the run announces
-itself there (`inference-register`). The workflow passes `github-oidc` unless told
-otherwise: the job proves to the proxy that it is a CI job with its
-identity token, for the audience `inference-audience`, which the agent's
-user cannot obtain. `plain` sends the run's name and no proof, and
-`token-file` reads a token from `inference-token-file` on the runner;
-both have to be chosen by name. `api-key` doesn't need an external proxy:
-`inference-url` is the provider's API root, `inference-provider` the API
-it speaks, and its key. This workflow refuses `api-key` for now and
-passes the secret `INFERENCE_API_KEY` to no job
-([inference.md](inference.md#a-provider-api-key)).
-`inference-provider: github` alone sets `api-key` and GitHub's API root,
-whatever `inference-register` and `inference-url` say, unless
-`inference-register` is `api-key` ([GitHub billing](inference.md#github-billing)). The proxy speaks
-[praxis-credential-broker](https://github.com/cgwalters-bot/praxis-credential-broker)'s run API. A proxy on a private network is
-reached by joining it in a step of your own agent job. When the inference URL is an HTTP(S) IPv4 literal in
-100.64.0.0/10, `agentic-job config` defaults `[egress] direct` to that URL
-so that the run token never crosses the egress proxy. An explicit `direct`
-list in the configuration file (even an empty one), or supplied with
-`--list egress.direct=...`, takes precedence; other addresses are not
-added automatically. The agent job refuses an address on the tailnet
-that is not listed there before it sets the sandbox up, since the agent
-could not reach it.
+**Inference**, for a real agent: choose `inference-url` and explicit
+`inference-register` semantics using the [support matrix](inference.md#current-support).
+The workflow defaults to `github-oidc`: only its separate registration job
+has OIDC request credentials, for `inference-audience`. `plain` and `token-file`
+must be selected explicitly and have different security/accounting properties.
+Provider API keys and the retained GitHub billing mode remain refused; no
+`INFERENCE_API_KEY` is forwarded. See [API keys](inference.md#a-provider-api-key)
+and [GitHub billing](inference.md#github-billing).
 
-A `github-oidc` broker can instead be named by its tailnet name, which
-the policy job, off the tailnet, records as given. An agent job of your
-own whose network step resolved that name, before `prepare`, passes the
-address to `prepare` as `inference-address`: a tailnet IPv4 address
-(100.64.0.0/10) that replaces only the URL's host, keeping its scheme,
-port and path, and that `egress.direct` then opens as above. `prepare`
-refuses it for another registration mode, for a URL that already has an
-address, for an `https` URL, whose certificate would not name the
-address, and alongside `anthropic-url` or `openai-url`. The run's
-`summary.json` records it as `inference_address`, beside the policy's
-URL in the policy upload. The run registers at, and sends its token
-to, whichever tailnet node has that address, and nothing but the range
-binds it to the name: take it only from your own step that resolved the
-name, never from the item's or event's text. Without it, a name the runner cannot resolve
-fails the reachability check before setup, naming the host.
-`agentic-job.yml`'s own agent and register jobs take no address: with
-them, the URL has to be one their runner reaches.
-
-What the operator of a praxis-credential-broker has to turn on for a
-run of this workflow to be admitted is written up, with what each
-setting gives up, in
-[tracker#405](https://github.com/cgwalters-forge/tracker/issues/405#issuecomment-6030469435): a
-`called_workflows` entry naming this workflow file, the commit the
-caller pins and the calling repository, or `any_workflow` for an owner.
-Both are merged there and off.
+Broker API/admission and deployment-specific network joins belong in the
+[broker operations guide](inference-broker.md), including
+[optional Tailscale routing](inference-broker.md#tailscale-endpoint-routing).
+Transport reachability is not authentication or a same-UID credential boundary.
 
 ### Event-triggered callers
 
@@ -1498,8 +1389,8 @@ your repository:
   [another repository](review.md#another-repository).
 
 In each other caller, replace `uses: ./.github/workflows/agentic-job.yml` with
-`uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT`,
-using a reviewed commit. In its bounds file, set `repos` to your public
+`uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16`,
+using the published release. In its bounds file, set `repos` to your public
 repository and `bases` to the base branches you allow. Keep the caller's
 permissions and commit all its companion files to your default branch.
 The setup scripts are read from the trusted caller checkout; do not take
@@ -1650,6 +1541,70 @@ With no nonempty apply secret, apply uses the job's own token (even with an envi
 which can write only to the calling repository: `repo` then has to be
 the calling repository, and `output-repo` is left out. The job token
 cannot open a pull request either ([below](#pull-requests-come-from-a-fork)).
+
+### Minting a GitHub App token in a trusted publisher
+
+Keep the agent's default read-only job token separate from a second, write-capable
+App installation token used only by the trusted publisher. Never put the App's
+private key or write token on the agent runner, even in an earlier setup step.
+Install the App only on the repositories it needs and grant the minimum
+installation permissions for the selected outputs.
+
+This **same-job steps fragment** is for a caller-maintained trusted GitHub apply
+job, after its existing policy, artifact verification and apply guards. It is
+limited to issue comments, with `native_handlers = ["add_comment"]` in the caller
+bounds and no other writing outputs. Keep the existing trusted binary, checked
+files, handler configuration and publication-result checks from
+[`apply.yml`](../.github/workflows/apply.yml); never execute agent-produced code.
+The agentic-job subcommand here is `publish`, not the non-GitHub `apply --forge`.
+
+```yaml
+steps:
+  # Existing trusted apply preparation and guards run before these steps.
+  - uses: actions/create-github-app-token@v3
+    id: app-token
+    with:
+      app-id: ${{ secrets.APP_ID }}
+      private-key: ${{ secrets.APP_PRIVATE_KEY }}
+      owner: ${{ github.repository_owner }}
+      repositories: ${{ github.event.repository.name }}
+      permission-issues: write
+  - name: Publish checked issue comments
+    env:
+      GH_TOKEN: ${{ steps.app-token.outputs.token }}
+      GH_AW_WORKFLOW_ID: agentic-job
+      GH_AW_JOB_CHECK_RUN_ID: ${{ job.check_run_id }}
+      GH_AW_WORKFLOW_NAME: ${{ github.workflow }}
+      GH_AW_SAFE_OUTPUTS_URLS: allowed-or-code-region
+      GH_AW_ALLOWED_DOMAINS: ${{ needs.policy.outputs.allowed-domains }}
+    run: |
+      "$RUNNER_TEMP/apply-binary/agentic-job" publish --policy "$GH_AW_TMP/policy.json" --outputs "$GH_AW_TMP/agent_output.json" \
+        --handlers "$GH_AW_TMP/handler-config.json" --checked "$GH_AW_TMP" --server "$GITHUB_SERVER_URL" \
+        --remainder "$GH_AW_TMP/gh-aw-output.json" --made "$MADE" --errors "$GH_AW_TMP/publish-errors.json"
+```
+
+The explicit repository list avoids an owner-only token covering every repository
+in the installation. The App must already have Issues write permission; the action
+cannot grant permissions the installation lacks. Mint immediately before publishing:
+installation tokens expire after one hour, and the action revokes its token at job
+completion by default. v3 accepts `app-id`, although it recommends `client-id` now.
+
+The released reusable workflows do not automatically mint App tokens or accept
+App-key inputs. Customizing their trusted publisher is required for this pattern;
+a job calling a reusable workflow cannot also contain `steps`. Do not transfer the
+masked token through job outputs or disable revocation to pass it between jobs.
+`SAFE_OUTPUTS_PAT` is an optional legacy credential name, not a PAT-only requirement,
+but an installation token is **not** a drop-in replacement for user/fork publication,
+status paths using `GET /user`, or the early `require-safe-outputs-pat` checker.
+
+For CI, GitHub suppresses `push` workflow runs caused by `GITHUB_TOKEN`;
+`pull_request` events of types `opened`, `synchronize` and `reopened` instead create
+approval-required runs. `workflow_dispatch` and `repository_dispatch` are exceptions.
+An App token avoids that token-specific restriction, not branch protection or fork
+approval policies; it does not guarantee that all downstream CI runs automatically.
+See [GitHub's current rules](https://docs.github.com/en/actions/concepts/security/github_token#when-github_token-triggers-workflow-runs),
+gh-aw's [triggering CI](https://github.github.com/gh-aw/reference/triggering-ci/), and
+[GitHub App authentication](https://github.github.com/gh-aw/reference/auth/#using-a-github-app-for-authentication).
 
 ### Checking the token before the agent
 
@@ -1841,7 +1796,7 @@ To set it up:
     ```yaml
     jobs:
       apply:
-        uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
+        uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
         permissions:
           contents: read
           issues: read

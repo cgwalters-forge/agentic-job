@@ -139,7 +139,7 @@ jobs:
     steps:
       # This repository runs the caller against its own source commit. When
       # copying elsewhere, replace these with cgwalters-forge/agentic-job and
-      # the full reviewed source SHA that `run` names.
+      # v0.6.16, the release that `run` names.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
@@ -180,8 +180,8 @@ jobs:
   run:
     needs: target
     # This repository runs the caller against its own source commit. When
-    # copying elsewhere, replace this with the full reviewed source SHA:
-    # cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
+    # copying elsewhere, use the release and its verified binary:
+    # cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
     uses: ./.github/workflows/agentic-job.yml # zizmor: ignore[self-repository] Call the reusable workflow from this revision.
     # Scripted CI passes no credential value. The explicit name is forwarded
     # even when its value is available only in apply's environment.

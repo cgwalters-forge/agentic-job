@@ -38,9 +38,9 @@ concurrency:
 
 jobs:
   run:
-    # Another repository names the workflow by the commit it has read:
-    #   uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT
-    # The binary is built from that same commit.
+    # Another repository uses the published release:
+    #   uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16
+    # Policy verifies its attested, source-bound binary, failing closed.
     uses: ./.github/workflows/agentic-job.yml # zizmor: ignore[self-repository] Call the reusable workflow from this revision.
     secrets:
       SAFE_OUTPUTS_PAT: ${{ secrets.SAFE_OUTPUTS_PAT }}

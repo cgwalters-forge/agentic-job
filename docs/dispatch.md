@@ -19,10 +19,9 @@ is read from this repository at the pinned commit; there is no copy to keep.
 A caller that kept an edited copy sets `AGENT_CONFIG` to its path.
 
 In `dispatch.yml`, replace `uses: ./.github/workflows/agentic-job.yml` with
-`uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT`,
-where `COMMIT` is the full reviewed SHA of the source you copied, **including
-the `review-item` and `fake-profile` inputs**. In the `target` job's checkout, replace
-`repository` and `ref` with `cgwalters-forge/agentic-job` and the same `COMMIT`: that job
+`uses: cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@v0.6.16`.
+That release includes `review-item` and `fake-profile`. In the `target` job's checkout, replace
+`repository` and `ref` with `cgwalters-forge/agentic-job` and `v0.6.16`: that job
 runs `agentic-job dispatch` from it. A local reusable call here pins the workflow, binary
 and actions to this checkout's commit: it cannot silently run an older release.
 In `dispatch.toml`, replace `repos` with your exact public repository name.
@@ -181,6 +180,11 @@ See [output validation](safe-outputs.md).
 
 ## Switch to a real agent
 
+This shipped dispatch currently selects the OIDC broker adapter, not every
+path in the core [inference support matrix](inference.md#current-support).
+Copilot and compatible generic endpoints are the product integration target;
+this caller's narrower preflight is not a core broker or Tailscale requirement.
+
 Set operator-controlled repository variables (not dispatch inputs):
 
 - `AGENT`: `opencode`, `claude` or `vibe` (`fake` is the default).
@@ -216,36 +220,13 @@ With `claude`, `opencode` or `vibe`, `implement` installs the [skills](skills.md
 its task names the skill ("Use the implement skill") in place of the procedure.
 Real agents have a 150-request cap; scripted sessions have no inference and
 `max-requests: 0`. Real agents do not install scripted sessions.
-Hosted Ubuntu alone cannot reach a private broker. The shipped dispatch
-caller calls the complete reusable workflow, which has no network-join
-inputs. To join a private network on a hosted runner, adapt the caller to
-the [composed form](workflow.md#the-pieces-and-an-agent-job-of-your-own):
-call `policy.yml`, write your own agent job, then call `check.yml` and
-`apply.yml`, all from the same reviewed commit. In the agent job, run
-`prepare`, your chosen network-join step, `secure-host`, then `run`, as
-[example-compose.yml](../.github/workflows/example-compose.yml) marks.
-The join action and its credentials are yours, not a built-in vendor
-integration. Pin that action by commit, leave no credential readable by
-the sandbox user, and keep the agent job's repository permissions read
-only. For a tailnet join, disable its DNS: sandbox setup rejects tailnet
-resolvers when the egress proxy is enabled. This composed form
-changes what the broker has to admit
-([inference admission](inference.md#which-workflows-a-broker-admits)). Or provide disposable runners
-with passwordless sudo initially and systemd 257+, Node and apt-get or dnf;
-see [runner requirements](workflow.md#what-a-caller-provides).
-
-Before real tasks, confirm [broker admission](inference.md#which-workflows-a-broker-admits)
-for the chosen audience, workflow pin and calling repository. Both the
-separate register job and the agent job need a network route to the broker;
-of the two, only register holds the OIDC request credential, and the agent
-job has none. Check's separate [threat detector](workflow.md#optional-threat-detection)
-has its own OIDC permission and registers its own run when
-`AGENTIC_JOB_DETECT_MODEL` is set, from a hosted runner that then also
-needs a route to the broker. With OIDC and a `called_workflows` policy,
-enabling detection requires an entry for `check.yml` at its exact pinned
-commit and the caller's numeric repository ID, not just the register job's entry.
-Confirm per-run budgets.
-No model API key goes on the runner.
+Before real tasks, follow the [broker deployment checklist](inference-broker.md#deployment-checklist)
+for admission, per-run budgets and routes for register, agent and any detector.
+Only the separate trusted jobs hold OIDC request credentials; the agent job
+has none, and no model API key goes on its runner. If the chosen endpoint is
+private, use the separate [connectivity guide](inference-broker.md#connectivity-and-optional-private-transport)
+for caller-owned joins or network-reachable disposable runners. Tailscale is
+one optional transport, not inference authentication.
 
 For `implement`, and for cross-repository targets, set `APPLY_ENVIRONMENT` to a caller environment
 restricted to the protected default branch, and store its sole secret

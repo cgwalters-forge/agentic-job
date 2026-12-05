@@ -33,6 +33,7 @@ nav:
       - docs/requirements.md
       - docs/limitations.md
       - docs/inference.md
+      - docs/inference-broker.md
       - docs/mcp.md
       - docs/skills.md
       - docs/gitlab.md

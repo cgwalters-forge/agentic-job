@@ -38,10 +38,11 @@ tests do not prove Kubernetes Pod Security or a live GitLab inference deployment
   ([not claimed](https://github.com/cgwalters-forge/actions/blob/main/secure-host/docs/threat-model.md#not-claimed)).
 - The world-write policy is proven at run time on hosted Ubuntu 26.04,
   not on RHEL 10 ([host evidence](https://github.com/cgwalters-forge/actions/blob/main/secure-host/docs/evidence.md)).
-- The reusable workflow doesn't accept a model key or an MCP credential, so
-  a real agent needs a broker ([refused for now](inference.md#a-provider-api-key)).
-  Where an agent job of your own uses a key, nothing outside the provider
-  caps what it spends.
+- The reusable workflow refuses provider keys and credentialed MCP. Its default
+  inference path uses the broker adapter; caller-provisioned `token-file` also
+  supports compatible generic endpoints, without request accounting or lifecycle.
+  Copilot remains a gap, not a supported key-injection workaround. See the
+  [current support matrix](inference.md#current-support).
 - The agent still holds a read-only forge token and a broker run token
   ([which tokens reach what](workflow.md#which-tokens-reach-what)); this is
   not credentialless operation. Credentialed MCP is refused in runner mode;
@@ -49,8 +50,9 @@ tests do not prove Kubernetes Pod Security or a live GitLab inference deployment
 - The [GitLab path](gitlab.md) covers policy/check/apply, not a supported live
   agent pipeline. [Forgejo publishing](safe-outputs.md#publishing-to-forgejo)
   supports a subset of GitHub outputs; the linked guide lists the supported types.
-- A broker admits a caller's own agent job by repository, allowing any
-  workflow in it ([inference admission](inference.md#which-workflows-a-broker-admits)).
+- Broker admission for a composed caller must name its registering workflow;
+  repository-wide admission is broader and operator-owned
+  ([inference admission](inference-broker.md#which-workflows-a-broker-admits)).
 - A missing, empty or owner's `SAFE_OUTPUTS_PAT` fails only in apply,
   after the agent has run, unless the call sets `require-safe-outputs-pat`
   ([checking the token first](workflow.md#checking-the-token-before-the-agent)).

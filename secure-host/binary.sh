@@ -22,6 +22,7 @@
 #   binary.sh object --out DIR          the world-write policy object, into DIR
 #   binary.sh digest [--root DIR]       the digest of the source at DIR
 #   binary.sh gh                        install gh, where it is missing
+#   binary.sh action-source             check policy source against this action
 #   binary.sh fetch --url URL --out FILE [--missing]
 #                                       one GitHub URL, with bounded retries
 #   binary.sh pin --dist DIR --release TAG [--repository OWNER/NAME]
@@ -415,6 +416,40 @@ pin() {
       | if .commit == "" then del(.commit) else . end'
 }
 
+# The action identity comes from GitHub's action context, never run.json or
+# the caller repository. Remote archives have no .git; only an empty ref is
+# a local checkout. Reuse the bootstrap's bounded, credential-safe API reads.
+action_source() (
+  local want have=${ACTION_REF-} repository=${ACTION_REPOSITORY-} stage kind
+  want=$(jq -r '.source_sha | select(type == "string" and test("\\A[0-9a-f]{40}\\z")) // ""' "$JOB_DIR/run.json")
+  [[ "$want" =~ ^[0-9a-f]{40}$ ]] || fail "policy has no valid source commit"
+  if [[ "$have" =~ ^[0-9a-f]{40}$ ]]; then
+    :
+  elif [ -z "$have" ]; then
+    have=$(git -c safe.directory="*" -C "$GITHUB_ACTION_PATH" rev-parse HEAD 2> /dev/null) || have=
+  else
+    [[ "$have" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "action ref must be a full SHA or exact version tag"
+    [[ "$repository" =~ ^[A-Za-z0-9_-][A-Za-z0-9_.-]*/[A-Za-z0-9_-][A-Za-z0-9_.-]*$ ]] || fail "action repository identity is required"
+    stage=$(mktemp -d)
+    trap 'rm -rf -- "$stage"' EXIT
+    # A ref lookup proves this is a tag, not a same-named branch. Limit
+    # responses as well as time; API errors/traces never enter job logs.
+    (ulimit -f 128; fetch "https://api.github.com/repos/$repository/git/ref/tags/$have" "$stage/ref.json")
+    jq -e --arg ref "refs/tags/$have" '.ref == $ref' "$stage/ref.json" > /dev/null || fail "action tag ref did not match"
+    kind=$(jq -r '.object.type // ""' "$stage/ref.json")
+    case "$kind" in
+      commit) have=$(jq -r '.object.sha // ""' "$stage/ref.json") ;;
+      tag)
+        # The commits endpoint peels annotated tags to their commit.
+        (ulimit -f 128; fetch "https://api.github.com/repos/$repository/commits/$have" "$stage/commit.json")
+        have=$(jq -r '.sha // ""' "$stage/commit.json") ;;
+      *) fail "action tag does not resolve to a commit" ;;
+    esac
+  fi
+  [[ "$have" =~ ^[0-9a-f]{40}$ && "$have" == "$want" ]] ||
+    fail "policy and action source commits differ or cannot be resolved: pin all pieces to one commit"
+)
+
 main() {
   local command=${1-} out="" build=false root=$ROOT dist="" release="" repository="" url="" missing=""
   [ $# -eq 0 ] || shift
@@ -441,9 +476,10 @@ main() {
     digest) digest "$root" ;;
     pin) pin "$dist" "$release" "$repository" ;;
     gh) need_gh ;;
+    action-source) action_source ;;
     # Exit status 2 for an absent resource, with --missing.
     fetch) [ -n "$url" ] && [ -n "$out" ] || fail "fetch: --url URL and --out FILE are required"; fetch "$url" "$out" "$missing" || exit 2 ;;
-    *) fail "usage: binary.sh get|object|digest|pin|gh|fetch [options]" ;;
+    *) fail "usage: binary.sh get|object|digest|pin|gh|action-source|fetch [options]" ;;
   esac
 }
 

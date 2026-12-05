@@ -214,6 +214,10 @@ site-build:
     # The copies' links, relative to their sources, would fail markdown-links.
     rm -r site/pages
 
+# Build and serve the docs locally at http://127.0.0.1:8000.
+site-serve: site-build
+    python3 -m http.server 8000 --bind 127.0.0.1 --directory site/dist
+
 # site-build for GitHub Pages, from a GitHub Actions run's own variables:
 # served at the repository's default project-site address,
 # https://OWNER.github.io/REPO/ (a custom domain or a REPO named

@@ -72,10 +72,13 @@ jobs:
           path: task/task.md
           if-no-files-found: error
 
-  # Another repository names each piece by the commit it has read, the
+  # Remote prepare/run action tags have a source-SHA binding bug in v0.6.16;
+  # use a full SHA for composition until a later release includes the fix.
+  # The whole agentic-job.yml release-tag caller is supported instead.
+  # Another repository names each piece by the full commit it has read, the
   # same for all three, which also pins the binary and the agent job's
   # actions (the policy call's source-repository and source-sha):
-  #   uses: cgwalters-forge/agentic-job/.github/workflows/NAME.yml@COMMIT
+  #   uses: cgwalters-forge/agentic-job/.github/workflows/NAME.yml@2b937aaac81da06d8bff5f317e58df6ad7063e1e
   policy:
     needs: task
     uses: ./.github/workflows/policy.yml # zizmor: ignore[self-repository] Call the reusable workflow from this revision.
