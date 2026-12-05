@@ -3260,6 +3260,93 @@ fn gitlab_shell_hints_do_not_delegate_isolation() {
     assert!(!job.path("home").exists());
 }
 
+#[test]
+fn agent_git_identity_preserves_prepared_home() {
+    let configured_author = r#"A \ "Bot"; #1 <fallback@example.com>"#;
+    let pin = "Pinned Bot <pinned@example.com>";
+    let default = "agent <agent@localhost>";
+    let caller = "GIT_AUTHOR_NAME = 'Caller Author', GIT_AUTHOR_EMAIL = 'author@example.com', \
+                  GIT_COMMITTER_NAME = 'Caller Committer', GIT_COMMITTER_EMAIL = 'signing@example.com', ";
+    for (case, pinned, configured, extra_env, expected) in [
+        (
+            "pinned",
+            Some(pin),
+            Some(configured_author),
+            caller,
+            [pin; 2],
+        ),
+        (
+            "configured",
+            None,
+            Some(configured_author),
+            "GIT_CONFIG_GLOBAL = '/dev/null', GIT_AUTHOR_NAME = 'Other', ",
+            [configured_author; 2],
+        ),
+        ("default", None, None, "", [default; 2]),
+        (
+            "caller",
+            None,
+            None,
+            caller,
+            [
+                "Caller Author <author@example.com>",
+                "Caller Committer <signing@example.com>",
+            ],
+        ),
+        (
+            "partial",
+            None,
+            None,
+            "GIT_COMMITTER_EMAIL = 'signing@example.com', ",
+            [default, "agent <signing@example.com>"],
+        ),
+    ] {
+        let job = Job::new(case);
+        job.own_repository();
+        let mut policy = job.json("policy.json");
+        policy["kind"] = json!("analysis");
+        policy["commit_author"] = json!(pinned);
+        job.write("policy.json", &policy.to_string());
+        let override_global = extra_env.contains("GIT_CONFIG_GLOBAL");
+        let inspect_setting = if override_global {
+            ""
+        } else {
+            " && git config --get commit.gpgsign"
+        };
+        job.script(&json!([
+            canary(),
+            {"execute": {"title": "Inspect Git identity", "command": format!(
+                "(git var GIT_AUTHOR_IDENT && git var GIT_COMMITTER_IDENT{inspect_setting}) > ~/git-probe")}},
+            {"say": "Done."},
+        ]));
+        let gitconfig = "[commit]\n\tgpgsign = true\n[user]\n\tname = Existing\n\temail = existing@example.com\n";
+        job.write("home/.gitconfig", gitconfig);
+        let mut config = external_config("")
+            .replace("max-requests = 50", "uncapped = true")
+            .replace("env = { ", &format!("env = {{ {extra_env}"));
+        if let Some(author) = configured {
+            config.push_str(&format!("[commit]\nauthor = {author:?}\n"));
+        }
+        let got = job.own_run(&config);
+        assert_eq!(got.code, Some(EXIT_SUCCESS), "{case}: {}", got.all());
+        assert_eq!(job.text("home/.gitconfig"), gitconfig, "{case}");
+        let probe = job.text("home/git-probe");
+        let mut lines = probe.lines();
+        for (role, expected) in ["author", "committer"].into_iter().zip(expected) {
+            assert!(
+                lines
+                    .next()
+                    .is_some_and(|ident| ident.starts_with(&format!("{expected} "))),
+                "{case}: unexpected {role} in {probe:?}"
+            );
+        }
+        if !override_global {
+            assert_eq!(lines.next(), Some("true"), "{case}: {probe}");
+        }
+        assert_eq!(lines.next(), None, "{case}: {probe}");
+    }
+}
+
 fn change_is_handed_back(delegation: Option<Delegation>, pipeline_id: Option<&str>) {
     let external = delegation.is_some();
     let body = "The greeting was missing, so add one.\n\n---\n--- a/.github/workflows/x.yml\n\
