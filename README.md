@@ -8,7 +8,10 @@ It checks their outputs before a separate job applies changes.
 **[Read the documentation](https://cgwalters-forge.github.io/agentic-job/)**
 or read [how it works](site/overview.md) in this checkout.
 
-Follow the [Quickstart](docs/quickstart.md) to run an agent on your GitHub
-repository or try the deterministic examples on GitLab and Forgejo.
+Start with the [first run without writes](docs/first-run.md): two files and
+one dispatch on your GitHub repository, with no model, runner or token to set
+up. Then follow the [Quickstart](docs/quickstart.md) to have a model-backed
+agent publish a draft pull request, or try the deterministic examples on
+GitLab and Forgejo.
 
 Licensed under either [Apache-2.0](LICENSE-APACHE) or [MIT](LICENSE-MIT), at your option.

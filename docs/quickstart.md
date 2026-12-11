@@ -3,8 +3,9 @@
 > This text is LLM generated.
 
 Run a coding agent on an issue in your repository and review the draft pull
-request it proposes. Start with [GitHub](#github) for a model-backed run.
-[GitLab](#gitlab) and [Forgejo](#forgejo) have deterministic trials only.
+request it proposes. Start with [GitHub](#github) for a model-backed run, or
+with the [first run without writes](first-run.md), which needs none of its
+setup. [GitLab](#gitlab) and [Forgejo](#forgejo) have deterministic trials only.
 
 ## GitHub
 
@@ -120,17 +121,6 @@ gh workflow run agent.yml -f issue=123 -f task='Fix the README typo described in
 Open the run under **Actions → agent**. If `agent-apply` requires approval,
 approve the waiting job. Find the draft pull request in `applied.json` in the
 run's `applied` artifact and review the diff. See [what a run leaves](workflow.md#what-a-run-leaves).
-
-**Optional dry run without model or publisher credentials:** set `agent: fake` and
-`max-requests: "0"`, remove `inference-url`, `inference-audience` and
-`agent-runner` to use the GitHub-hosted default, and set `apply-staged: true`
-under `with:` to [check without publishing](workflow.md#trying-a-caller-without-writes).
-Omit the `secrets:` mapping and set `apply-environment: agent-dry-run`, a
-separate environment with no secrets. Keep a named environment so policy
-admits `create_pull_request`; staged apply won't publish it. The scripted
-agent doesn't interpret the task. In the `applied` artifact, expect
-`applied.json` to contain `"staged": true` and `"made": []` instead of a
-draft pull request.
 
 ## GitLab
 

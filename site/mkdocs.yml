@@ -12,6 +12,7 @@ site_dir: dist
 nav:
   - Home: index.md
   - Getting started:
+      - First run: docs/first-run.md
       - Quickstart: docs/quickstart.md
       - How it works: overview.md
   - Guides:

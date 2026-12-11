@@ -94,8 +94,8 @@ class RepositoryLinksTest(unittest.TestCase):
             if not href.startswith("#")  # In-page table of contents.
         ]
         self.assertEqual(
-            routes[:4],
-            ["/", "/docs/quickstart/", "/overview/", "/docs/workflow/"],
+            routes[:5],
+            ["/", "/docs/first-run/", "/docs/quickstart/", "/overview/", "/docs/workflow/"],
         )
         docs_routes = [
             f"/{file.removesuffix('.md')}/"
