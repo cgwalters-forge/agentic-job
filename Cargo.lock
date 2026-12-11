@@ -78,6 +78,7 @@ dependencies = [
  "secure-host",
  "serde",
  "serde_json",
+ "strsim",
  "tar",
  "tempfile",
  "tokio",

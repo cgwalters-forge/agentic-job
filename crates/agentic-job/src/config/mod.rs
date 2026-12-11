@@ -10,6 +10,7 @@
 
 pub mod checked;
 pub mod compose;
+mod hints;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -50,7 +51,7 @@ pub struct Config {
 impl Config {
     pub fn parse(text: &str) -> Result<Self> {
         host_table_names(text)?;
-        let config: Self = toml::from_str(text).context("parsing the configuration")?;
+        let config: Self = hints::parse(text).context("parsing the configuration")?;
         config.sandbox.refuse_removed()?;
         config.setup.refuse_removed()?;
         config.preflight.validate()?;
@@ -81,7 +82,7 @@ pub struct HostConfig {
 impl HostConfig {
     pub fn parse(text: &str) -> Result<Self> {
         host_table_names(text)?;
-        let config: Self = toml::from_str(text).context("parsing the host configuration")?;
+        let config: Self = hints::parse(text).context("parsing the host configuration")?;
         config.sandbox.refuse_removed()?;
         config.setup.refuse_removed()?;
         Ok(config)
@@ -548,6 +549,56 @@ mod tests {
         }
         assert!(Config::parse("[egress]\nrust_proxy = true\n").is_err());
         assert!(Config::parse("[egress]\nrust-proxy = \"yes\"\n").is_err());
+    }
+
+    #[test]
+    fn config_parse_hints_preserve_the_original_error() {
+        for (bad, fixed, original, hint) in [
+            (
+                "[agent]\nnaem = 'fake'",
+                "[agent]\nname = 'fake'",
+                "unknown field `naem`",
+                "try the key `name`",
+            ),
+            (
+                "[egress]\nrust_proxy = true",
+                "[egress]\nrust-proxy = true",
+                "unknown field `rust_proxy`",
+                "try the key `rust-proxy`",
+            ),
+            (
+                "[egress]\nrust-proxy = 'true'",
+                "[egress]\nrust-proxy = true",
+                "invalid type: string",
+                "try a TOML boolean such as `true` (without quotes)",
+            ),
+            (
+                "[setup]\npackages = 'jq'",
+                "[setup]\npackages = []",
+                "invalid type: string",
+                "try a TOML array such as `[]`",
+            ),
+        ] {
+            let err = Config::parse(bad).expect_err(bad);
+            assert!(err.downcast_ref::<toml::de::Error>().is_some(), "{err:#}");
+            let err = format!("{err:#}");
+            for expected in ["TOML parse error at line 2", original, hint] {
+                assert!(err.contains(expected), "{bad}: {err}");
+            }
+            Config::parse(fixed).unwrap_or_else(|err| panic!("{fixed}: {err:#}"));
+        }
+    }
+
+    #[test]
+    fn config_parse_omits_unhelpful_hints() {
+        for (bad, original) in [
+            ("[limits]\nnam = 'fake'", "unknown field `nam`"),
+            ("[agent]\nconfig-rep = 'x'", "unknown field `config-rep`"),
+            ("[agent]\nname = 'x'\nname = 'y'", "duplicate key"),
+        ] {
+            let err = format!("{:#}", Config::parse(bad).expect_err(bad));
+            assert!(err.contains(original) && !err.contains("try "), "{err}");
+        }
     }
 
     #[test]
