@@ -57,6 +57,11 @@ fuzz-check:
     CARGO_TARGET_DIR=target cargo clippy --manifest-path crates/secure-host/fuzz/Cargo.toml --all-targets --locked -- -D warnings
     CARGO_TARGET_DIR=target cargo test --manifest-path crates/secure-host/fuzz/Cargo.toml --lib --locked
 
+# Writes docs/workflow-reference.md again from agentic-job.yml's declarations;
+# `just test` fails while the page differs from them. Under 1 second built.
+workflow-reference:
+    AGENTIC_JOB_BLESS_WORKFLOW_REFERENCE=1 cargo test --locked -p agentic-job --test workflow_reference
+
 refresh-feed:
     cargo run --quiet --locked -p agentic-job --bin refresh-feed -- update
 
