@@ -271,10 +271,9 @@ jobs:
           hand_off policy "$checked/policy.json"
           hand_off report "$checked/report.json"
           hand_off patch "$checked/$patch"
-      # Runner files disappear at teardown, and an upload action would run
-      # with the job's write token. AGENT_RETAIN_DIR, when the runner's
-      # `runner.envs` sets it, names a directory the runner operator keeps;
-      # the job copies only the checked report and staged patch there.
+      # No artifact upload: an upload action would run with the job's write
+      # token. If runner.envs sets AGENT_RETAIN_DIR to a persistent mount,
+      # retrieve the checked report and staged patch from the runner host.
       - name: Retain the checked report and patch
         id: retain
         shell: bash

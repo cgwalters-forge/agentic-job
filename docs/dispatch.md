@@ -341,33 +341,47 @@ or its [mirror](#forgejo-trial-job-image) if it downloads the binary.
 
 #### Retained Forgejo evidence
 
-Runner files disappear when the job ends, and an upload action would run
-with Forgejo's automatic token, which can write to the dispatch repository.
-The trial therefore keeps evidence only where the runner operator says:
+Job-local files disappear when the container is removed. The trial doesn't
+offer an Actions artifact download: an upload action would run with
+Forgejo's automatic token, which can write to the dispatch repository even
+with `permissions: {}`. Instead, the trial keeps evidence on a runner-owned
+mount, without an uploader or a publishing credential:
 set `AGENT_RETAIN_DIR` under `runner.envs` to an absolute directory the job
 can write to and that outlives it, such as a host directory mounted into
 job containers with `container.options` (an `emptyDir` does not outlive
 the pod). Unset, nothing is retained. Only after a successful check, the
 job creates `run-RUNID` there holding only `report.json` and the staged
 `aw-agent-run-RUNID.patch`, byte for byte; the patch's SHA-256 matches
-the one the check step logged. It refuses an existing `run-RUNID`, so a
-re-run of the same run fails that step and keeps the first run's evidence.
+the one the check step logged. A refused check retains neither file; use the
+check log to diagnose the refusal. If `run-RUNID` already exists, the retain
+step fails and keeps the first run's evidence.
 
 Every job on the runner can read and change the directory, so retained
 files are only as trustworthy as those jobs: use a runner dedicated to the
 trial, keep the directory from other users on the host, and compare a
 retained patch's SHA-256 with the check log before relying on it.
 
-This configuration is untested; the runner may also need the host path
-in `container.valid_volumes`:
+For a Docker runner, pre-create the host directory and allow that specific
+mount in the runner's configuration:
 
 ```yaml
 runner:
   envs:
     AGENT_RETAIN_DIR: /retained
 container:
+  valid_volumes: ["/srv/agentic-job/retained"]
   options: "-v /srv/agentic-job/retained:/retained"
 ```
+
+After the run ends, retrieve `run-RUNID/report.json` and
+`run-RUNID/aw-agent-run-RUNID.patch` from the host directory, not from the
+Forgejo run page. The run directory is private to the job user; the operator
+needs permission on the host to read job-owned files (for example, when the
+container runs as root). Run `sha256sum` on the retrieved patch and compare
+it with the digest in the check log. The `forgejo` CI job exercises this
+bind mount with publication off and verifies both files after container
+teardown, including the patch digest. It also checks that a refused patch
+leaves no evidence in the mount.
 
 ## Bounds the runner pins
 
