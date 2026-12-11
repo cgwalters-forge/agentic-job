@@ -65,7 +65,9 @@ Judge tests by what they prove, not by how many there are. A test that only
 restates the implementation, such as a unit test of a private helper or a
 mock asserting a call sequence, is an important finding: ask for a test of
 the behavior through its public interface or an integration test, where one
-is feasible.
+is feasible. A test that only asserts a static property of the source, such
+as exact prose in a prompt, doc or config or strings a file must contain, is
+a finding. Ask to delete it, not update it, and never ask for such a test.
 State the exact admitted head SHA in the findings so a stale review cannot be
 mistaken for a review of a newer push.
 
