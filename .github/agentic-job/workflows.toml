@@ -23,6 +23,7 @@ agent_actions = ["cgwalters-forge/agentic-job/prepare", "cgwalters-forge/agentic
 "check.yml" = "Part of the reusable workflow: reads the agent's outputs as data, with a read-only token."
 "policy.yml" = "Part of the reusable workflow: decides admission and writes policy before any untrusted step."
 "review.yml" = "This repository's review runs: the reusable workflow's jobs, with an agent job of its own for its one privileged step, joining the inference tailnet."
+"review-cancellation.yml" = "Opt-in report that builds only default-branch code and reads the completed attempt's metadata with a read-only token; it does not use the completed run's code or artifacts."
 "dispatch.yml" = "Calls this revision's reusable workflow by local path; a copy in another repository pins it by commit."
 "example.yml" = "Calls this revision's reusable workflow by local path; a caller pins it by commit."
 "example-command.yml" = "Calls this revision's reusable workflow by local path; a caller pins it by commit."
