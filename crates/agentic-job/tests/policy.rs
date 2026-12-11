@@ -1,6 +1,8 @@
 //! `agentic-job policy` as a caller runs it: the exit states, and what
 //! reaches standard output.
 
+#![allow(clippy::unwrap_used)]
+
 #[path = "support/doc.rs"]
 mod doc;
 
@@ -782,19 +784,45 @@ fn documented_proposals_request_fits_shipped_and_small_bounds() {
     }
 }
 
-/// The getting-started caller and bounds, as the policy job would take
-/// them: the issue dispatch fits the reusable workflow and its request
-/// fits its bounds. The pinned config composes with the brokered agent
-/// and a positive request cap, and with the optional broker-free dry run.
-#[test]
-fn try_it_caller_fits_its_bounds_and_configuration() {
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The reusable workflow the guides' callers call.
+fn reusable_workflow() -> String {
+    std::fs::read_to_string(repo_root().join(".github/workflows/agentic-job.yml")).unwrap()
+}
+
+/// What a guide's CALLER passes for input NAME.
+fn caller_input<'a>(caller: &'a str, name: &str) -> &'a str {
+    caller
+        .lines()
+        .find_map(|line| line.trim().strip_prefix(&format!("{name}: ")))
+        .unwrap_or_else(|| panic!("no input {name}"))
+        .trim_matches('"')
+}
+
+/// The reusable WORKFLOW's default for input NAME.
+fn workflow_default(workflow: &str, name: &str) -> String {
+    workflow
+        .split(&format!("\n      {name}:\n"))
+        .nth(1)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.trim().strip_prefix("default: "))
+        .unwrap()
+        .trim_matches('"')
+        .to_owned()
+}
+
+/// A guide's CALLER as GitHub takes a call of the reusable WORKFLOW: it
+/// passes only declared inputs, of their types, and every required one,
+/// and grants the permissions the workflow's jobs ask for, without which
+/// GitHub refuses the whole call. Its dispatch inputs reach the workflow
+/// and the guide's DISPATCH command passes each.
+fn assert_caller_fits(caller: &str, workflow: &str, dispatch: &str) {
     use yaml_rust2::YamlLoader;
 
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let guide = std::fs::read_to_string(root.join("docs/quickstart.md")).unwrap();
-    // The GitHub section's caller, bounds and dispatch command.
-    let add = "### Add the workflow";
-    let caller = doc::example(&guide, add, "```yaml\n");
     // Ordinary CI supplies the same digest-verified analyzer as ingress.
     // Lint the actual example, not a checked-in copy of the caller.
     if let Some(actionlint) = std::env::var_os("ACTIONLINT") {
@@ -804,29 +832,10 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
         let status = Command::new(&actionlint).arg(&file).status().unwrap();
         assert!(status.success(), "actionlint refused {caller}");
     }
-    fn field<'a>(caller: &'a str, name: &str) -> &'a str {
-        caller
-            .lines()
-            .find_map(|line| line.trim().strip_prefix(&format!("{name}: ")))
-            .unwrap_or_else(|| panic!("no input {name}"))
-            .trim_matches('"')
-    }
-    let input = |name: &str| field(caller, name);
-    // The reusable workflow: an input's default, and the permissions its
-    // agent job asks for, which GitHub refuses the whole call without.
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/agentic-job.yml")).unwrap();
-    let workflow_yaml = YamlLoader::load_from_str(&workflow).unwrap().remove(0);
+    let workflow_yaml = YamlLoader::load_from_str(workflow).unwrap().remove(0);
     let declared = &workflow_yaml["on"]["workflow_call"]["inputs"];
-    assert!(!workflow_yaml["on"]["workflow_call"]["secrets"]["SAFE_OUTPUTS_PAT"].is_badvalue());
     let caller_yaml = YamlLoader::load_from_str(caller).unwrap().remove(0);
-    let run = &caller_yaml["jobs"]["run"];
-    let with = &run["with"];
-    let secrets = run["secrets"].as_hash().unwrap();
-    assert_eq!(secrets.len(), 1);
-    assert_eq!(
-        run["secrets"]["SAFE_OUTPUTS_PAT"].as_str(),
-        Some("${{ secrets.SAFE_OUTPUTS_PAT }}")
-    );
+    let with = &caller_yaml["jobs"]["run"]["with"];
     for (key, value) in with.as_hash().unwrap() {
         let key = key.as_str().unwrap();
         assert!(!declared[key].is_badvalue(), "unknown caller input {key:?}");
@@ -844,38 +853,16 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
             assert!(!with[key].is_badvalue(), "missing required input {key:?}");
         }
     }
-    assert_eq!(
-        run["uses"].as_str(),
-        Some("SOURCE_OWNER/SOURCE_REPO/.github/workflows/agentic-job.yml@COMMIT")
-    );
     for (name, expression) in [
         ("issue", "${{ inputs.issue }}"),
         ("task", "${{ inputs.task }}"),
     ] {
-        let dispatch = &caller_yaml["on"]["workflow_dispatch"]["inputs"][name];
-        assert_eq!(dispatch["type"].as_str(), Some("string"));
-        assert_eq!(dispatch["required"].as_bool(), Some(true));
+        let input = &caller_yaml["on"]["workflow_dispatch"]["inputs"][name];
+        assert_eq!(input["type"].as_str(), Some("string"));
+        assert_eq!(input["required"].as_bool(), Some(true));
         assert_eq!(with[name].as_str(), Some(expression));
-        assert!(
-            doc::example(&guide, "### Dispatch on an issue", "```sh\n")
-                .contains(&format!("-f {name}="))
-        );
+        assert!(dispatch.contains(&format!("-f {name}=")), "{dispatch}");
     }
-    assert_eq!(with["agent"].as_str(), Some("claude"));
-    for name in ["apply-partial", "apply-staged", "inference-register"] {
-        assert!(with[name].is_badvalue());
-    }
-    let default = |name: &str| {
-        workflow
-            .split(&format!("\n      {name}:\n"))
-            .nth(1)
-            .unwrap()
-            .lines()
-            .find_map(|line| line.trim().strip_prefix("default: "))
-            .unwrap()
-            .trim_matches('"')
-            .to_owned()
-    };
     let permissions = |text: &str| -> Vec<String> {
         let mut found: Vec<String> = text
             .split("permissions:\n")
@@ -897,23 +884,22 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
     let mut asked = [permissions(job("agent")), permissions(job("register"))].concat();
     asked.sort();
     assert_eq!(permissions(caller), asked);
-    assert!(!input("apply-environment").is_empty());
+}
+
+/// A guide's BOUNDS, for the example repository, admit its CALLER's
+/// request, with `max-outputs` and `base` left at the WORKFLOW's defaults.
+fn assert_bounds_admit(bounds: &str, caller: &str, workflow: &str) {
     let temp = tempfile::tempdir().unwrap();
     let allow = temp.path().join("allow.toml");
-    std::fs::write(
-        &allow,
-        doc::example(&guide, add, "```toml\n").replace("OWNER/REPO", "example-org/example"),
-    )
-    .unwrap();
-    // `max-outputs` and `base` are left at the workflow's defaults.
+    std::fs::write(&allow, bounds.replace("OWNER/REPO", "example-org/example")).unwrap();
     let output = policy(
         &allow,
         &[
             ("--repo", "example-org/example"),
             ("--clone-url", "https://github.com/example-org/example"),
-            ("--outputs", input("outputs")),
-            ("--base", &default("base")),
-            ("--max-outputs", &default("max-outputs")),
+            ("--outputs", caller_input(caller, "outputs")),
+            ("--base", &workflow_default(workflow, "base")),
+            ("--max-outputs", &workflow_default(workflow, "max-outputs")),
         ],
     );
     assert_eq!(
@@ -922,13 +908,166 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
-    let config = input("config")
+}
+
+/// `agentic-job config` composing CONFIG, a file in this checkout, as the
+/// reusable WORKFLOW's policy job would for a call passing AGENT,
+/// MAX_REQUESTS and SETTINGS and leaving the other inputs at their defaults.
+fn compose_config(
+    config: &Path,
+    workflow: &str,
+    agent: &str,
+    max_requests: &str,
+    settings: &[&str],
+) -> Output {
+    let default = |name: &str| workflow_default(workflow, name);
+    Command::new(BIN)
+        .arg("config")
+        .arg("--from")
+        .arg(config)
+        .args(["--repo", "example-org/example"])
+        .args(["--string", &format!("agent.name={agent}")])
+        .args(["--integer", &format!("limits.max-requests={max_requests}")])
+        .args(settings.iter().flat_map(|setting| ["--string", setting]))
+        // The workflow's defaults for the inputs the caller leaves out;
+        // without `inference-url` it passes no registration, and for
+        // `timeout`'s `auto` policy passes half the job's limit.
+        .args([
+            "--integer",
+            &format!(
+                "limits.timeout-minutes={}",
+                default("job-timeout-minutes").parse::<u32>().unwrap() / 2
+            ),
+        ])
+        .args([
+            "--integer",
+            &format!("limits.max-tasks={}", default("max-tasks")),
+        ])
+        .args(["--integer", &format!("limits.budget={}", default("budget"))])
+        .output()
+        .unwrap()
+}
+
+/// The pinned config a guide's CALLER names, as a path in this checkout.
+fn caller_config(caller: &str) -> PathBuf {
+    let config = caller_input(caller, "config")
         .strip_prefix(".agentic-job-source/")
         .expect("config is read from the pinned source");
+    repo_root().join(config)
+}
+
+/// The staged first run, as GitHub and the policy job would take it: a
+/// call with no secrets, inference or self-hosted runner that fits the
+/// reusable workflow, bounds that admit its request, and a config that
+/// composes with the scripted agent and no requests, which the workflow's
+/// default cap would not.
+#[test]
+fn first_run_caller_fits_without_credentials() {
+    use yaml_rust2::YamlLoader;
+
+    let guide = std::fs::read_to_string(repo_root().join("docs/first-run.md")).unwrap();
+    let caller = doc::example(&guide, "## Add the workflow", "```yaml\n");
+    let workflow = reusable_workflow();
+    assert_caller_fits(
+        caller,
+        &workflow,
+        doc::example(&guide, "## Dispatch it", "```sh\n"),
+    );
+    assert_bounds_admit(
+        doc::example(&guide, "## Add the bounds", "```toml\n"),
+        caller,
+        &workflow,
+    );
+    let caller_yaml = YamlLoader::load_from_str(caller).unwrap().remove(0);
+    let run = &caller_yaml["jobs"]["run"];
+    let with = &run["with"];
+    assert!(run["secrets"].is_badvalue());
+    assert_eq!(
+        run["uses"].as_str(),
+        Some("cgwalters-forge/agentic-job/.github/workflows/agentic-job.yml@COMMIT")
+    );
+    assert_eq!(with["agent"].as_str(), Some("fake"));
+    assert_eq!(with["apply-staged"].as_bool(), Some(true));
+    // Policy admits `create_pull_request` only with a named environment.
+    assert!(!caller_input(caller, "apply-environment").is_empty());
+    // The GitHub-hosted runner and no broker registration.
+    for name in [
+        "agent-runner",
+        "runner",
+        "inference-url",
+        "inference-audience",
+        "inference-register",
+    ] {
+        assert!(with[name].is_badvalue(), "{name} is set");
+    }
+    let config = caller_config(caller);
+    let max_requests = caller_input(caller, "max-requests");
+    let output = compose_config(&config, &workflow, "fake", max_requests, &[]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    // The workflow's default cap, as docs/workflow.md says: refused by the
+    // policy job, naming the configuration keys.
+    let output = compose_config(
+        &config,
+        &workflow,
+        "fake",
+        &workflow_default(&workflow, "max-requests"),
+        &[],
+    );
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("limits.max-requests"), "{stderr}");
+}
+
+/// The getting-started caller and bounds, as the policy job would take
+/// them: the issue dispatch fits the reusable workflow and its request
+/// fits its bounds. The pinned config composes with the brokered agent
+/// and a positive request cap.
+#[test]
+fn try_it_caller_fits_its_bounds_and_configuration() {
+    use yaml_rust2::YamlLoader;
+
+    let root = repo_root();
+    let guide = std::fs::read_to_string(root.join("docs/quickstart.md")).unwrap();
+    // The GitHub section's caller, bounds and dispatch command.
+    let add = "### Add the workflow";
+    let caller = doc::example(&guide, add, "```yaml\n");
+    let workflow = reusable_workflow();
+    assert_caller_fits(
+        caller,
+        &workflow,
+        doc::example(&guide, "### Dispatch on an issue", "```sh\n"),
+    );
+    assert_bounds_admit(doc::example(&guide, add, "```toml\n"), caller, &workflow);
+    let input = |name: &str| caller_input(caller, name);
+    let default = |name: &str| workflow_default(&workflow, name);
+    let workflow_yaml = YamlLoader::load_from_str(&workflow).unwrap().remove(0);
+    assert!(!workflow_yaml["on"]["workflow_call"]["secrets"]["SAFE_OUTPUTS_PAT"].is_badvalue());
+    let caller_yaml = YamlLoader::load_from_str(caller).unwrap().remove(0);
+    let run = &caller_yaml["jobs"]["run"];
+    let with = &run["with"];
+    let secrets = run["secrets"].as_hash().unwrap();
+    assert_eq!(secrets.len(), 1);
+    assert_eq!(
+        run["secrets"]["SAFE_OUTPUTS_PAT"].as_str(),
+        Some("${{ secrets.SAFE_OUTPUTS_PAT }}")
+    );
+    assert_eq!(
+        run["uses"].as_str(),
+        Some("SOURCE_OWNER/SOURCE_REPO/.github/workflows/agentic-job.yml@COMMIT")
+    );
+    assert_eq!(with["agent"].as_str(), Some("claude"));
+    for name in ["apply-partial", "apply-staged", "inference-register"] {
+        assert!(with[name].is_badvalue());
+    }
+    assert!(!input("apply-environment").is_empty());
+    let config = caller_config(caller);
     // Keep the generic runner's host inventory aligned with the deployed
     // one, without inheriting its repository packages or patch exceptions.
-    let generic: toml::Value =
-        toml::from_str(&std::fs::read_to_string(root.join(config)).unwrap()).unwrap();
+    let generic: toml::Value = toml::from_str(&std::fs::read_to_string(&config).unwrap()).unwrap();
     let deployed: toml::Value = toml::from_str(
         &std::fs::read_to_string(root.join(".github/agentic-job/hosted.toml")).unwrap(),
     )
@@ -939,44 +1078,8 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
     assert_eq!(generic["setup"].as_table().unwrap().len(), 1);
     assert_eq!(default("timeout"), "auto");
     let compose = |agent: &str, max_requests: &str, settings: &[&str]| {
-        Command::new(BIN)
-            .arg("config")
-            .arg("--from")
-            .arg(root.join(config))
-            .args(["--repo", "example-org/example"])
-            .args(["--string", &format!("agent.name={agent}")])
-            .args(["--integer", &format!("limits.max-requests={max_requests}")])
-            .args(settings.iter().flat_map(|setting| ["--string", setting]))
-            // The workflow's defaults for the inputs the caller leaves out;
-            // without `inference-url` it passes no registration, and for
-            // `timeout`'s `auto` policy passes half the job's limit.
-            .args([
-                "--integer",
-                &format!(
-                    "limits.timeout-minutes={}",
-                    default("job-timeout-minutes").parse::<u32>().unwrap() / 2
-                ),
-            ])
-            .args([
-                "--integer",
-                &format!("limits.max-tasks={}", default("max-tasks")),
-            ])
-            .args(["--integer", &format!("limits.budget={}", default("budget"))])
-            .output()
-            .unwrap()
+        compose_config(&config, &workflow, agent, max_requests, settings)
     };
-    let output = compose("fake", "0", &[]);
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    // The workflow's default cap, as docs/workflow.md says: refused by the
-    // policy job, naming the configuration keys.
-    let output = compose("fake", &default("max-requests"), &[]);
-    assert!(!output.status.success());
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("limits.max-requests"), "{stderr}");
     // Use synthetic stand-ins for the repository variables.
     const BROKER: &str = "http://100.64.0.1:18080";
     let connect = doc::section(&guide, "### Connect inference and publication");
@@ -1030,12 +1133,13 @@ fn try_it_caller_fits_its_bounds_and_configuration() {
     assert!(cap > 0);
     assert_eq!(cap.to_string(), default("max-requests"));
 
-    let config = temp.path().join("config.toml");
+    let temp = tempfile::tempdir().unwrap();
+    let run_config_file = temp.path().join("config.toml");
     let host_config = |run_config: &[u8]| -> toml::Value {
-        std::fs::write(&config, run_config).unwrap();
+        std::fs::write(&run_config_file, run_config).unwrap();
         let host = Command::new(BIN)
             .args(["config", "--host", "--from"])
-            .arg(&config)
+            .arg(&run_config_file)
             .output()
             .unwrap();
         assert!(

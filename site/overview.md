@@ -25,6 +25,7 @@ the agent receives only a token for its own run.
 
 ## Try it
 
-Use the [Quickstart](../docs/quickstart.md) to run a model-backed agent on
+Start with the [first run without writes](../docs/first-run.md), which needs
+no model or token. Use the [Quickstart](../docs/quickstart.md) to run a model-backed agent on
 your GitHub repository, try a fixed issue note on GitLab, or check a
 scripted patch on Forgejo.

@@ -10,7 +10,8 @@ agentic-job runs a coding agent in CI with no write token and no
 model key in its reach, and has another machine check what it
 produced before anything with a write token acts on it.
 
-[Get started](../docs/quickstart.md), or read [how it works](overview.md).
+[Try a first run without writes](../docs/first-run.md), set up a
+[model-backed agent](../docs/quickstart.md), or read [how it works](overview.md).
 
 ## Try it in a workflow
 
