@@ -618,6 +618,7 @@ fn session_with(mode: &str, servers: Vec<HttpMcp>) -> (Value, String, Value) {
         watch: None,
         nudges: false,
         sample_resources: None,
+        on_notice: None,
     };
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()

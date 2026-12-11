@@ -17,9 +17,9 @@
 //! them either way. Only counts: no command line, path, address or
 //! prompt.
 //!
-//! It publishes no artifact while the agent runs: the agent is the runner's
-//! user and can read anything `run` holds, and a token for the artifact
-//! service would let it write the job's caches too.
+//! It publishes no artifact itself: where the configuration also asks for
+//! `[session] upload-evidence`, `run::evidence` uploads the samples so far
+//! while the agent runs.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};

@@ -90,7 +90,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::UnixStream;
-use tokio::sync::{mpsc, oneshot, watch};
+use tokio::sync::{Notify, mpsc, oneshot, watch};
 
 use super::agents::AgentSpec;
 use super::bridge::{Bridge, FromClient};
@@ -479,6 +479,10 @@ pub struct Options {
     /// Where the session keeps the agent's resources, sampled late in the
     /// run (`sampler`), with each budget notice logged; none for neither.
     pub sample_resources: Option<Samples>,
+    /// Notified as each budget notice falls due, and the hand-back's,
+    /// whether or not the agent takes notices: for snapshots of the run
+    /// taken then (`run::evidence`). None to notify nothing.
+    pub on_notice: Option<Arc<Notify>>,
 }
 
 /// Watches the budget for the whole run, from before the session exists:
@@ -496,6 +500,7 @@ async fn watch_budget(
     nudges: mpsc::UnboundedSender<Nudge>,
     first_request_deadline: Arc<OnceLock<tokio::time::Instant>>,
     log_notices: Option<bool>,
+    on_notice: Option<Arc<Notify>>,
 ) {
     let worker_subagents = limits.worker_subagents.clone();
     let mut budget = Budget::new(limits);
@@ -521,8 +526,14 @@ async fn watch_budget(
         {
             return set_stop(&stop, Stop::NoRequests);
         }
+        let signal = budget.check(&usage);
+        if let (Some(Signal::Notice { .. } | Signal::HandBack { .. }), Some(on_notice)) =
+            (&signal, &on_notice)
+        {
+            on_notice.notify_one();
+        }
         // The session may be over: nobody is left to nudge.
-        let _ = match budget.check(&usage) {
+        let _ = match signal {
             Some(Signal::Stop(why)) => return set_stop(&stop, why),
             Some(Signal::Notice { label, text }) => {
                 if let Some(takes) = log_notices {
@@ -629,6 +640,7 @@ pub async fn run(opts: Options) -> Result<RunResult> {
         watch,
         nudges,
         sample_resources,
+        on_notice,
     } = opts;
     // A cap that nothing counts would be no cap, and silently: the
     // caller drops it, knowing so, or supplies the count.
@@ -714,6 +726,7 @@ pub async fn run(opts: Options) -> Result<RunResult> {
         nudge_tx,
         first_request_deadline.clone(),
         sample_resources.as_ref().map(|_| spec.notices),
+        on_notice,
     ));
     let sampled_from = tokio::time::Instant::now();
     // Whatever the agent left in its group goes before anything reads its

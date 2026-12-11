@@ -199,6 +199,22 @@ runs:
         jq -e 'all(.[]; type == "string" and (test("[\\r\\n]") | not))' "$JOB_DIR/run.json" > /dev/null ||
           { echo '::error::run.json is not one line per setting'; exit 1; }
         jq -r 'to_entries[] | "\(.key)=\(.value)"' "$JOB_DIR/run.json" | tee -a "$GITHUB_OUTPUT"
+        python3 -c 'import tomllib; c = tomllib.load(open("/etc/agentic-job/config.toml", "rb")); print("upload_evidence=" + str(c.get("session", {}).get("upload-evidence") is True).lower())' | tee -a "$GITHUB_OUTPUT"
+    # `[session] upload-evidence`: the runner gives its artifact service to
+    # JavaScript actions only, so this one hands it, masked, to `run`, which
+    # passes no ACTIONS_* variable to the agent. The agent is this job's
+    # user and could come by the token anyway (docs/workflow.md). Off by
+    # default.
+    - name: The artifact service for evidence while the agent runs
+      id: evidence
+      if: ${{ steps.settings.outputs.upload_evidence == 'true' }}
+      uses: actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3 # v9.0.0
+      with:
+        script: |
+          core.setSecret(process.env.ACTIONS_RUNTIME_TOKEN);
+          core.setOutput('token', process.env.ACTIONS_RUNTIME_TOKEN);
+          core.setOutput('url', process.env.ACTIONS_RESULTS_URL);
+          core.setOutput('retention-days', process.env.GITHUB_RETENTION_DAYS || '');
     # The session comes from this action's pinned source, not target code.
     # It is installed as the agent's user, this step's, in the agent's home.
     - name: Install the built-in scripted session
@@ -256,6 +272,12 @@ runs:
         AGENTIC_JOB_INFERENCE_RUN_TOKEN: ${{ inputs.inference-run-token }}
         RUNNER_HOME: ${{ inputs.runner-home }}
         RUNNER_GATE: ${{ inputs.runner-gate }}
+        # Empty unless the configuration asks for evidence while the agent
+        # runs (the step above); `run` names each snapshot after the prefix.
+        ACTIONS_RUNTIME_TOKEN: ${{ steps.evidence.outputs.token }}
+        ACTIONS_RESULTS_URL: ${{ steps.evidence.outputs.url }}
+        GITHUB_RETENTION_DAYS: ${{ steps.evidence.outputs.retention-days }}
+        AGENTIC_JOB_ARTIFACT_PREFIX: ${{ steps.settings.outputs.artifact_prefix }}
       run: |
         echo '::group::agent (condensed)'
         state=0

@@ -194,6 +194,26 @@ them in the archived log of a lost runner has not been checked. A run that ends
 also has them in `resources.jsonl` in its transcript, packed from memory; a
 run that ends before minute 40 has no such file. This is off by default.
 
+A lost runner leaves no job log to download. To keep evidence from such a
+run, also set `upload-evidence = true` in `[session]`, which is off by default.
+While the agent runs, `run` then uploads a numbered artifact,
+`agent-evidence-N` after the run's artifact prefix, every five minutes and
+whenever a budget notice falls due, at most 80 times. Each holds
+`snapshot.json` (its number, its minute since the session started and its
+trigger), so the series of snapshots also shows when each notice fell due,
+and, once there are any, the samples so far as `resources.jsonl`. They hold only counts and times, no text from the agent, its logs
+or its session: they are published while the run's token is still live and
+before the end-of-run gate and visibility check, which the transcript still
+goes through.
+Download the highest-numbered one from the run's artifacts, even if the run
+never finished. They are kept for 30 days, or the repository's shorter limit.
+[`run`](../run/action.yml) gives `run` the
+runner's artifact token for that step only, and the agent's environment
+doesn't include it. The agent shares the job's user, though, which can reach
+that token anyway ([which tokens reach what](workflow.md#which-tokens-reach-what)).
+Each upload logs a line `Evidence #N at minute M`, or a warning if it
+fails. Failures don't stop the run.
+
 ## A second agent
 
 Current runs reject `[child-agent]` and don't provision a child for `acp-drive`.

@@ -43,6 +43,7 @@ pub mod brief;
 pub mod clone;
 pub mod egress;
 pub mod enter;
+mod evidence;
 pub mod gate;
 pub mod handback;
 pub mod inference;
@@ -71,6 +72,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value, json};
 use tokio::signal::unix::{SignalKind, signal};
+use tokio::sync::Notify;
 
 use self::agent::Kind;
 use self::api_key::ApiKey;
@@ -208,6 +210,9 @@ struct Plan {
     /// Where the session keeps the agent's resources, sampled late in the
     /// run, for the transcript; none for a run that samples none.
     sample_resources: Option<session::Samples>,
+    /// Where snapshots go while the agent runs, and the prefix of their
+    /// names; none for a run that uploads none.
+    evidence: Option<(evidence::Service, String)>,
     identity: Identity,
     /// What `policy` allowed this run: the target, and where it is cloned
     /// from.
@@ -734,6 +739,7 @@ impl Plan {
             watch,
             nudges,
             sample_resources,
+            upload_evidence,
         } = config.check()?;
         config.check_held()?;
         let asks_watch = watch.is_some();
@@ -782,6 +788,16 @@ impl Plan {
         let run_id = run_id(&meta)?;
         let policy = policy::Policy::load(&args.policy)?;
         clone::check(&policy)?;
+        // Diagnostics only: a run without the artifact service goes on.
+        let evidence = upload_evidence
+            .then(|| anyhow::Ok((evidence::Service::from_env()?, evidence::prefix()?)))
+            .and_then(|found| {
+                found
+                    .inspect_err(|err| {
+                        eprintln!("warning: no evidence is uploaded while the agent runs: {err:#}")
+                    })
+                    .ok()
+            });
         if policy.private {
             check_private(
                 config.egress.proxy,
@@ -898,6 +914,7 @@ impl Plan {
             watch,
             nudges,
             sample_resources: sample_resources.then(session::Samples::default),
+            evidence,
             identity: Identity {
                 oidc,
                 run_token,
@@ -1347,8 +1364,21 @@ impl Plan {
             watch: self.watch.clone(),
             nudges: self.nudges,
             sample_resources: self.sample_resources.clone(),
+            on_notice: self.evidence.as_ref().map(|_| Arc::new(Notify::new())),
         };
         Ok((options, counter, redactor))
+    }
+
+    /// Starts the uploads of snapshots while the agent runs, at each
+    /// notice of ON_NOTICE among others; none for a run that uploads none.
+    fn upload_evidence(&self, on_notice: Option<Arc<Notify>>) -> Option<evidence::Running> {
+        let ((service, prefix), on_notice) = self.evidence.clone().zip(on_notice)?;
+        let evidence = evidence::Evidence {
+            service,
+            prefix,
+            samples: self.sample_resources.clone(),
+        };
+        Some(evidence.start(on_notice))
     }
 
     /// Takes the results of SESSION: the agent's hand-back, the
@@ -1848,7 +1878,12 @@ async fn supervise(plan: Plan) -> Result<Exit> {
                 Ok((options, _counter, redactor)) => {
                     let started = chrono::Utc::now();
                     let limits = options.limits.clone();
-                    match signals.or(session::run(options)).await {
+                    let uploads = plan.upload_evidence(options.on_notice.clone());
+                    let ended = signals.or(session::run(options)).await;
+                    if let Some(uploads) = uploads {
+                        uploads.stop();
+                    }
+                    match ended {
                         Err(name) => Stage::Interrupted(name),
                         Ok(Err(err)) => {
                             let finished = chrono::Utc::now();

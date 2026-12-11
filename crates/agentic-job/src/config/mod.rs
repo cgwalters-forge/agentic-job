@@ -458,6 +458,10 @@ pub struct Session {
     /// Whether the session logs each budget notice and, late in the run,
     /// snapshots the agent's resources (`session::sampler`). Off by default.
     pub sample_resources: bool,
+    /// Whether `run` uploads snapshots of those samples and of when each
+    /// budget notice fell due while the agent runs (`run::evidence`). Off
+    /// by default.
+    pub upload_evidence: bool,
 }
 
 #[cfg(test)]

@@ -63,6 +63,9 @@ pub struct Checked {
     pub nudges: bool,
     /// Whether the session samples resources (`[session] sample-resources`).
     pub sample_resources: bool,
+    /// Whether `run` uploads evidence while the agent runs
+    /// (`[session] upload-evidence`).
+    pub upload_evidence: bool,
 }
 
 /// The limits, with the proxy's part in them checked: a cap on model
@@ -385,6 +388,7 @@ impl Config {
             watch: steer::interval(&self.session)?,
             nudges: self.session.nudges,
             sample_resources: self.session.sample_resources,
+            upload_evidence: self.session.upload_evidence,
         })
     }
 }
@@ -533,7 +537,7 @@ mod tests {
         );
         assert_eq!(fake.host.session, None);
         assert_eq!(fake.watch, None);
-        assert!(!fake.nudges && !fake.sample_resources);
+        assert!(!fake.nudges && !fake.sample_resources && !fake.upload_evidence);
         let nudged = checked(&format!("{FAKE}{CAPPED}[session]\nnudges = true\n")).unwrap();
         assert!(nudged.nudges);
         let sampled = checked(&format!(
@@ -541,6 +545,11 @@ mod tests {
         ))
         .unwrap();
         assert!(sampled.sample_resources && !sampled.nudges);
+        let uploading = checked(&format!(
+            "{FAKE}{CAPPED}[session]\nupload-evidence = true\n"
+        ))
+        .unwrap();
+        assert!(uploading.upload_evidence && !uploading.sample_resources);
         // The bounds themselves are steer's to test.
         let watched = checked(&format!(
             "{FAKE}{CAPPED}[session]\nwatch-item = true\nwatch-seconds = 30\n"

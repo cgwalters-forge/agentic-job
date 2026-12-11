@@ -289,11 +289,7 @@ impl Record {
             );
         }
         ensure!(
-            self.artifact_prefix.len() <= 128
-                && self
-                    .artifact_prefix
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b)),
+            is_artifact_prefix(&self.artifact_prefix),
             "invalid artifact prefix"
         );
         let lifetime = (self.deadline - self.dispatched_at).num_seconds();
@@ -326,6 +322,15 @@ impl Record {
     pub fn policy(&self, policy: &Policy) -> Result<()> {
         target(policy, &self.target_repository, &self.target_branch)
     }
+}
+
+/// Whether PREFIX may start a run's artifact names: empty, or at most 128
+/// letters, digits, `_` and `-`.
+pub(crate) fn is_artifact_prefix(prefix: &str) -> bool {
+    prefix.len() <= 128
+        && prefix
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
 }
 
 fn target(policy: &Policy, repository: &str, branch: &str) -> Result<()> {

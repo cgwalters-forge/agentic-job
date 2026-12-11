@@ -165,6 +165,8 @@ struct Setup<'a> {
     nudges: bool,
     /// Whether budget notices are logged and resources sampled.
     sample_resources: bool,
+    /// Notified as each budget notice falls due.
+    on_notice: Option<Arc<tokio::sync::Notify>>,
     files: &'a [(&'a str, &'a str)],
     timeout_s: u64,
     budget_aic: Option<f64>,
@@ -744,6 +746,7 @@ fn run(mode: &[&str], setup: Setup) -> Run {
         sample_resources: setup
             .sample_resources
             .then(agentic_job::session::Samples::default),
+        on_notice: setup.on_notice.clone(),
     };
     let mut builder = if setup.advance_startup_clock || rate_responses.is_some() {
         tokio::runtime::Builder::new_current_thread()
@@ -1415,6 +1418,7 @@ fn a_cap_nothing_counts_is_refused() {
         watch: None,
         nudges: false,
         sample_resources: None,
+        on_notice: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -1546,7 +1550,8 @@ fn notices_as_the_budget_goes() {
 }
 
 /// With `sample-resources`, each budget notice is logged when it comes
-/// due, also for an agent that is not sent it; without, none is.
+/// due, also for an agent that is not sent it; without, none is. Either
+/// way the notice wakes whoever takes evidence then.
 #[test]
 fn budget_notices_logged_when_sampling() {
     let script = format!(
@@ -1563,6 +1568,7 @@ fn budget_notices_logged_when_sampling() {
         ),
     ];
     for (sample_resources, no_notices, want) in cases {
+        let on_notice = Arc::new(tokio::sync::Notify::new());
         let r = run(
             SCRIPT_MODE,
             Setup {
@@ -1571,10 +1577,12 @@ fn budget_notices_logged_when_sampling() {
                 count_requests: true,
                 sample_resources,
                 no_notices,
+                on_notice: Some(on_notice.clone()),
                 ..Setup::default()
             },
         );
         assert_result(&r, 0, "success");
+        assert!(futures::FutureExt::now_or_never(on_notice.notified()).is_some());
         match want {
             Some(line) => assert!(r.log.contains(line), "{}", r.log),
             None => assert!(!r.log.contains("budget notice"), "{}", r.log),
