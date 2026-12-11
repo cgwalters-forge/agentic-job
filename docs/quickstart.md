@@ -162,5 +162,7 @@ the target `repo` and `base`, and `task`, `item` and `pool` (for example,
 `say hello`, `1` and `trial`). Check should admit one scripted patch and
 draft request. With the separate [publisher](dispatch.md#forgejo-trial-publisher)
 on Forgejo 17 or later, its job log links the draft pull request. Without it,
-read the check log; it doesn't open a pull request or upload an artifact. The trial has
+read the check log; the trial doesn't open a pull request or upload an artifact.
+To keep the checked report and patch after teardown, opt in to
+[runner-owned retention](dispatch.md#retained-forgejo-evidence). The trial has
 run in a disposable loopback fixture, not on a live HTTPS Actions runner.
