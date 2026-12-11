@@ -137,6 +137,25 @@ Each is a repository variable, off by default.
 | `REVIEW_CARRY_APPROVAL=true` | [Carry an approval](#carried-approvals) across a rebase or rustfmt-only push. |
 | `REVIEW_HISTORY=true` | [Give the reviewer earlier reviews](#review-history). |
 | `REVIEW_RECORD_ONLY` | [Record, don't review](#record-only-pushes), pushes by the listed user ids. |
+| `REVIEW_REPORT_CANCELLATIONS=true` | [Report cancelled review attempts](#cancelled-reviews) in a separate Actions run. |
+
+### Cancelled reviews
+
+For the standalone `review.yml` workflow, enable the repository variable
+`REVIEW_REPORT_CANCELLATIONS=true` with
+[`review-cancellation.yml`](../.github/workflows/review-cancellation.yml) on
+the default branch. The reporter's Actions summary links to the cancelled
+attempt and records an infrastructure stop. It runs after completion, even
+if the review never reached the agent or produced a verdict. It builds the
+reporter from the default branch and reads Actions jobs and check annotations,
+not logs or artifacts.
+
+The reporter calls a stop supersession only when GitHub records that a
+higher-priority request was waiting in the PR review concurrency group.
+Otherwise it reports the cause as unknown; a runner shutdown signal or a
+newer run on its own doesn't identify who cancelled the attempt. Ordinary
+failures stay on the existing review path. The reporter does not post a
+verdict, change the head's `review` status, or rerun the review.
 
 ### Real reviews and the poll contract
 

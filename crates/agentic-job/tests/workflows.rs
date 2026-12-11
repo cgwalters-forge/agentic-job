@@ -7026,6 +7026,49 @@ fn the_review_caller_keeps_token_separation() {
     }
 }
 
+#[test]
+fn completed_review_cancellation_is_reported_separately() {
+    let doc =
+        &yaml_rust2::YamlLoader::load_from_str(&workflow("review-cancellation.yml")).unwrap()[0];
+    let trigger = &doc["on"]["workflow_run"];
+    assert_eq!(trigger["workflows"][0].as_str(), Some("review"));
+    assert_eq!(trigger["types"][0].as_str(), Some("completed"));
+    let report = &doc["jobs"]["report"];
+    // Ordinary failures stay on the existing verdict/status path; even the
+    // reporting runner should not start for them or when reporting is off.
+    let review = ".github/workflows/review.yml";
+    for (flag, file, conclusion, expected) in [
+        ("true", review, "cancelled", true),
+        ("", review, "cancelled", false),
+        ("true", review, "failure", false),
+        ("true", ".github/workflows/other.yml", "cancelled", false),
+    ] {
+        let context = [
+            ("vars.REVIEW_REPORT_CANCELLATIONS", Expr::Text(flag.into())),
+            ("github.event.workflow_run.path", Expr::Text(file.into())),
+            (
+                "github.event.workflow_run.conclusion",
+                Expr::Text(conclusion.into()),
+            ),
+        ];
+        assert_eq!(
+            evaluate(report["if"].as_str().unwrap(), &context).truthy(),
+            expected
+        );
+    }
+    let permissions = report["permissions"].as_hash().unwrap();
+    assert_eq!(permissions.len(), 3);
+    for scope in ["actions", "checks", "contents"] {
+        assert_eq!(report["permissions"][scope].as_str(), Some("read"));
+    }
+    let checkout = &report["steps"][0];
+    assert_eq!(checkout["with"]["ref"].as_str(), Some("${{ github.sha }}"));
+    assert_eq!(
+        checkout["with"]["persist-credentials"].as_bool(),
+        Some(false)
+    );
+}
+
 /// policy.yml's mode check, with `change` over a run that names nothing.
 fn mode_gate(dir: &Path, change: &[(&str, &str)]) -> Output {
     let mut env = vec![

@@ -21,6 +21,7 @@
 //! With REVIEW_DRAFT_CLASSIFIER, a dispatched review is of a draft, and
 //! its verdict carries a checked classifier result (classifier.rs).
 
+mod cancellation;
 mod carry;
 mod classifier;
 pub mod history;
@@ -201,6 +202,8 @@ pub enum Command {
     /// Set the commit status `review` on the reviewed head from the jobs'
     /// results in the environment
     Status,
+    /// Print an infrastructure-stop summary for a cancelled Actions attempt
+    ReportCancellation,
 }
 
 impl Command {
@@ -389,6 +392,14 @@ impl Command {
                 submit::write_output(output, &url)?;
             }
             Self::Status => submit::report_status(&env, &submit::Github::from_env(&env)?)?,
+            Self::ReportCancellation => {
+                use submit::Api as _;
+                let github = submit::Github::from_env(command_env)?;
+                print!(
+                    "{}",
+                    cancellation::summary(command_env, |path| github.get(path))?
+                );
+            }
         }
         Ok(Exit::Success)
     }

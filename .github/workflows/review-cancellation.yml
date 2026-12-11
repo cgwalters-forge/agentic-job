@@ -1,0 +1,33 @@
+name: review cancellation
+on:
+  workflow_run: # zizmor: ignore[dangerous-triggers] Only read completion metadata, not the triggering run's code, artifacts or credentials.
+    workflows: [review]
+    types: [completed]
+permissions: {}
+jobs:
+  report:
+    if: >-
+      vars.REVIEW_REPORT_CANCELLATIONS == 'true' &&
+      github.event.workflow_run.path == '.github/workflows/review.yml' &&
+      github.event.workflow_run.conclusion == 'cancelled'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      checks: read
+      contents: read
+    steps:
+      # On workflow_run, github.sha is the default branch tip, not the
+      # completed run's head. Never build a PR's version of the reporter.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - run: cargo build --locked -p agentic-job --bin agentic-job
+      - name: Report the cancelled review attempt
+        timeout-minutes: 3 # Up to two metadata reads with the client's 60-second deadline.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVIEW_RUN: ${{ github.event.workflow_run.id }}
+          REVIEW_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
+        run: target/debug/agentic-job review report-cancellation >> "$GITHUB_STEP_SUMMARY"
