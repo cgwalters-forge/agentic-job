@@ -1348,18 +1348,13 @@ mod tests {
         }
         let cases = [
             // (strings, integers, lists, what the error says)
-            (vec!["agent.nam=x"], vec![], vec![], "unknown field `nam`"),
-            (
-                vec!["agents.name=x"],
-                vec![],
-                vec![],
-                "unknown field `agents`",
-            ),
+            (vec!["agent.nam=x"], vec![], vec![], "try the key `name`"),
+            (vec!["agents.name=x"], vec![], vec![], "try the key `agent`"),
             (
                 vec!["limits.budget=5"],
                 vec![],
                 vec![],
-                "invalid type: string",
+                "try a TOML integer such as `5` (without quotes)",
             ),
             (
                 vec!["inference.register=oidc"],
@@ -1407,7 +1402,7 @@ mod tests {
                 vec![],
                 vec![],
                 vec!["agent.name=fake"],
-                "invalid type: sequence",
+                "try a TOML string such as `\"text\"`",
             ),
             // What `run` would refuse, minutes later.
             (
