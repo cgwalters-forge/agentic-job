@@ -69,8 +69,9 @@ flags they depend on:
 ## The reusable workflow
 
 Call [`.github/workflows/agentic-job.yml`](../.github/workflows/agentic-job.yml)
-with `workflow_call`. Each input's `description:` field and
-[a caller](workflow.md#a-caller) say what it does.
+with `workflow_call`. The [workflow reference](workflow-reference.md) gives
+every input's type, default and description, and every secret and output;
+[a caller](workflow.md#a-caller) shows them together.
 
 | Group | Inputs |
 | --- | --- |
@@ -84,7 +85,6 @@ with `workflow_call`. Each input's `description:` field and
 
 `agent-user` accepts only `runner`; removed values are refused
 ([removed keys](interface.md#removed-keys-and-runner-mode-refusals)).
-`runner` and `agent-runner` default to `"ubuntu-26.04"`.
 `runner-gate` is off by default ([launch gate](secure-host.md#the-runner-only-launch-gate)).
 
 The workflow's `with.model` input and standalone `[agent] model` key are

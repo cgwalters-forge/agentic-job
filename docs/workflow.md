@@ -2176,9 +2176,9 @@ For a push it holds `type` and the pull request's `url`, without a body marker:
 the fork branch's one-parent commit and checked tree are the evidence.
 `handlers` is the configuration the handlers ran with.
 
-The workflow's outputs are `exit` (the exit state of `run`),
-`failure-class` ([above](#why-a-run-failed)),
-`pull-request`, `applied-artifact-id`, `blocked` (see below) and `result-url`: the URL of the pull
+The [workflow reference](workflow-reference.md#outputs) lists every output
+of the workflow with the job each comes from; `failure-class` is explained [above](#why-a-run-failed)
+and `blocked` below. `result-url` is the URL of the pull
 request, or else of the first comment or issue apply made or found made, also
 in the run summary. With `issue` set to a number of the output repository, a
 new pull request gets `Closes #N` unless that line is already present,
