@@ -121,6 +121,7 @@ gh workflow run agent.yml -f issue=123 -f task='Fix the README typo described in
 Open the run under **Actions → agent**. If `agent-apply` requires approval,
 approve the waiting job. Find the draft pull request in `applied.json` in the
 run's `applied` artifact and review the diff. See [what a run leaves](workflow.md#what-a-run-leaves).
+If no result appears, [troubleshoot the run](troubleshooting.md).
 
 ## GitLab
 
