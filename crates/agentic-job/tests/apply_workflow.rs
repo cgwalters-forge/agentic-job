@@ -302,6 +302,7 @@ fn ci_safe_output_callers_exercise_job_token_fallback() {
         [
             "e2e-proposals",
             "e2e-deterministic",
+            "e2e-first-run",
             "e2e-full",
             "e2e-limit",
             "e2e-write-policy",

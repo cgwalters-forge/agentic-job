@@ -956,6 +956,29 @@ fn caller_config(caller: &str) -> PathBuf {
     repo_root().join(config)
 }
 
+/// docs/first-run.md, which [`FirstRun::examples`] takes apart.
+fn first_run_guide() -> String {
+    std::fs::read_to_string(repo_root().join("docs/first-run.md")).unwrap()
+}
+
+/// What a reader of docs/first-run.md copies: the caller, the bounds and
+/// the dispatch command.
+struct FirstRun<'a> {
+    caller: &'a str,
+    bounds: &'a str,
+    dispatch: &'a str,
+}
+
+impl<'a> FirstRun<'a> {
+    fn examples(guide: &'a str) -> Self {
+        Self {
+            caller: doc::example(guide, "## Add the workflow", "```yaml\n"),
+            bounds: doc::example(guide, "## Add the bounds", "```toml\n"),
+            dispatch: doc::example(guide, "## Dispatch it", "```sh\n"),
+        }
+    }
+}
+
 /// The staged first run, as GitHub and the policy job would take it: a
 /// call with no secrets, inference or self-hosted runner that fits the
 /// reusable workflow, bounds that admit its request, and a config that
@@ -965,19 +988,15 @@ fn caller_config(caller: &str) -> PathBuf {
 fn first_run_caller_fits_without_credentials() {
     use yaml_rust2::YamlLoader;
 
-    let guide = std::fs::read_to_string(repo_root().join("docs/first-run.md")).unwrap();
-    let caller = doc::example(&guide, "## Add the workflow", "```yaml\n");
+    let guide = first_run_guide();
+    let FirstRun {
+        caller,
+        bounds,
+        dispatch,
+    } = FirstRun::examples(&guide);
     let workflow = reusable_workflow();
-    assert_caller_fits(
-        caller,
-        &workflow,
-        doc::example(&guide, "## Dispatch it", "```sh\n"),
-    );
-    assert_bounds_admit(
-        doc::example(&guide, "## Add the bounds", "```toml\n"),
-        caller,
-        &workflow,
-    );
+    assert_caller_fits(caller, &workflow, dispatch);
+    assert_bounds_admit(bounds, caller, &workflow);
     let caller_yaml = YamlLoader::load_from_str(caller).unwrap().remove(0);
     let run = &caller_yaml["jobs"]["run"];
     let with = &run["with"];
@@ -1020,6 +1039,72 @@ fn first_run_caller_fits_without_credentials() {
     assert!(!output.status.success());
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(stderr.contains("limits.max-requests"), "{stderr}");
+}
+
+/// CI's hosted run of the first run, ci.yml's `e2e-first-run`, calls the
+/// reusable workflow as the guide's caller does and with its bounds, but
+/// for the tested revision, the fixed e2e issue, the guide's task and this
+/// repository with its copy of the bounds. e2e-verify checks what it did.
+#[test]
+fn first_run_hosted_acceptance_is_the_guide() {
+    use yaml_rust2::{Yaml, YamlLoader};
+
+    const REPO: &str = "cgwalters-forge/agentic-job";
+    const BOUNDS: &str = ".github/agentic-job/e2e/first-run.toml";
+    let guide = first_run_guide();
+    let FirstRun {
+        caller,
+        bounds,
+        dispatch,
+    } = FirstRun::examples(&guide);
+    let root = repo_root();
+    assert_eq!(
+        std::fs::read_to_string(root.join(BOUNDS)).unwrap(),
+        bounds.replace("OWNER/REPO", REPO)
+    );
+    let task = dispatch
+        .split("-f task='")
+        .nth(1)
+        .and_then(|rest| rest.split('\'').next())
+        .expect("the dispatch passes a quoted task");
+    let mut tested = caller.to_owned();
+    for (from, to) in [
+        (
+            format!("{REPO}/.github/workflows/agentic-job.yml@COMMIT"),
+            "./.github/workflows/agentic-job.yml".to_owned(),
+        ),
+        ("${{ inputs.issue }}".to_owned(), "\"64\"".to_owned()),
+        ("${{ inputs.task }}".to_owned(), task.to_owned()),
+        (
+            "allow: .github/agentic-job/allow.toml".to_owned(),
+            format!("allow: {BOUNDS}"),
+        ),
+    ] {
+        assert!(tested.contains(&from), "the guide's caller has no {from:?}");
+        tested = tested.replace(&from, &to);
+    }
+    let tested = YamlLoader::load_from_str(&tested).unwrap().remove(0);
+    let expected = &tested["jobs"]["run"];
+    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let ci = YamlLoader::load_from_str(&ci).unwrap().remove(0);
+    let job = &ci["jobs"]["e2e-first-run"];
+    const CALL: [&str; 4] = ["uses", "permissions", "with", "secrets"];
+    for key in expected.as_hash().unwrap().keys() {
+        let key = key.as_str().unwrap();
+        assert!(CALL.contains(&key), "the guide's job sets {key:?}");
+    }
+    // The secure-host image of the tested revision, not of a release.
+    let mut with = job["with"].as_hash().unwrap().clone();
+    assert_eq!(
+        with.remove(&Yaml::from_str("secure-host-image-artifact-id")),
+        Some(Yaml::from_str(
+            "${{ needs.static.outputs.secure-host-image-artifact-id }}"
+        ))
+    );
+    assert_eq!(Yaml::Hash(with), expected["with"]);
+    for key in CALL.into_iter().filter(|key| *key != "with") {
+        assert_eq!(job[key], expected[key], "{key}");
+    }
 }
 
 /// The getting-started caller and bounds, as the policy job would take

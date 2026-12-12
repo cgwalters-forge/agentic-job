@@ -937,6 +937,36 @@ jobs:
       apply-staged: true
       apply-environment: e2e-staged
 
+  # docs/first-run.md's call as a reader copies it, with only the tested
+  # revision (and its secure-host image), the fixed e2e issue, the guide's
+  # task and this repository's copy of its bounds put in; tests/policy.rs
+  # holds this job and that copy to the guide. No secrets, inference or
+  # self-hosted runner. e2e-verify checks that every stage ran and that the
+  # staged apply made nothing.
+  e2e-first-run:
+    needs: [changes, static]
+    if: ${{ needs.changes.outputs.e2e == 'true' }}
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      actions: read
+      id-token: write
+    uses: ./.github/workflows/agentic-job.yml # zizmor: ignore[self-repository] Exercise the reusable workflow under test.
+    with:
+      id: ${{ github.run_id }}
+      secure-host-image-artifact-id: ${{ needs.static.outputs.secure-host-image-artifact-id }}
+      issue: "64"
+      task: Say hello
+      repo: ${{ github.repository }}
+      outputs: create_pull_request,noop
+      allow: .github/agentic-job/e2e/first-run.toml
+      config: .agentic-job-source/docs/examples/hosted.toml
+      agent: fake
+      max-requests: "0"
+      apply-environment: agent-dry-run
+      apply-staged: true
+
   e2e-full:
     needs: [changes, static]
     if: ${{ needs.changes.outputs.e2e == 'true' }}
@@ -1715,7 +1745,7 @@ jobs:
 
   e2e-verify:
     if: ${{ always() && needs.changes.outputs.e2e == 'true' }}
-    needs: [changes, e2e-scratch, e2e-full, e2e-limit, e2e-write-policy, e2e-event, e2e-analysis, e2e-analysis-refused, e2e-secondary, e2e-secondary-refused, e2e-people, e2e-items-scratch, e2e-items, e2e-threads-scratch, e2e-threads, e2e-check-run, e2e-review, e2e-dispatch, e2e-compose, e2e-dispatch-verify]
+    needs: [changes, e2e-scratch, e2e-first-run, e2e-full, e2e-limit, e2e-write-policy, e2e-event, e2e-analysis, e2e-analysis-refused, e2e-secondary, e2e-secondary-refused, e2e-people, e2e-items-scratch, e2e-items, e2e-threads-scratch, e2e-threads, e2e-check-run, e2e-review, e2e-dispatch, e2e-compose, e2e-dispatch-verify]
     runs-on: ubuntu-26.04
     timeout-minutes: 10
     permissions:
@@ -1880,6 +1910,23 @@ jobs:
           grep -F 'A comment from the scripted agent of a write-policy run.' "$RUNNER_TEMP/comments"
       - name: The run stopped at a limit was applied as partial
         run: jq -e '.partial and (.handlers | keys) == ["add_comment", "noop"]' "$RUNNER_TEMP/limit/applied.json"
+      # By the name the guide downloads; e2e-first-run alone has no prefix.
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: applied
+          path: ${{ runner.temp }}/first-run
+      # A call succeeds with its jobs skipped, so each stage's own job must
+      # have succeeded, in its latest attempt.
+      - name: The first run went through policy, the scripted agent, check and a staged apply that made nothing
+        env:
+          RESULT: ${{ needs.e2e-first-run.result }}
+          EXIT: ${{ needs.e2e-first-run.outputs.exit }}
+          STAGES: '["policy", "agent", "check", "apply"]'
+        run: |
+          test "$RESULT/$EXIT" = success/0
+          gh api --paginate "repos/$GH_REPO/actions/runs/$GITHUB_RUN_ID/jobs?filter=latest&per_page=100" |
+            jq -se --argjson stages "$STAGES" '[.[].jobs[] | select(.conclusion == "success").name] as $ok | all($stages[]; "e2e-first-run / \(.) / \(.)" | IN($ok[]))'
+          jq -e '.staged == true and .made == []' "$RUNNER_TEMP/first-run/applied.json"
       # Check runs cannot be deleted; one of this attempt's, by the pinned
       # name, is neutral on the pull request's head.
       - name: The check run is neutral on the head of the pull request
@@ -2397,7 +2444,7 @@ jobs:
 
   required-checks:
     if: ${{ always() }}
-    needs: [changes, lint, javascript, rust, vibe, claude-acp, corpus, publication, static, sandbox, secure-host, secure-host-options, world-write, world-write-runtime, secure-host-image, secure-host-write-policy, confined, confined-cleanup, proposals, e2e-proposals, e2e-deterministic, e2e-scratch, e2e-full, e2e-limit, e2e-write-policy, e2e-event, e2e-analysis, e2e-analysis-refused, e2e-secondary, e2e-secondary-refused, e2e-people, e2e-items-scratch, e2e-items, e2e-threads-scratch, e2e-threads, e2e-check-run, e2e-review, e2e-dispatch, e2e-compose, e2e-dispatch-verify, e2e-verify]
+    needs: [changes, lint, javascript, rust, vibe, claude-acp, corpus, publication, static, sandbox, secure-host, secure-host-options, world-write, world-write-runtime, secure-host-image, secure-host-write-policy, confined, confined-cleanup, proposals, e2e-proposals, e2e-deterministic, e2e-first-run, e2e-scratch, e2e-full, e2e-limit, e2e-write-policy, e2e-event, e2e-analysis, e2e-analysis-refused, e2e-secondary, e2e-secondary-refused, e2e-people, e2e-items-scratch, e2e-items, e2e-threads-scratch, e2e-threads, e2e-check-run, e2e-review, e2e-dispatch, e2e-compose, e2e-dispatch-verify, e2e-verify]
     runs-on: ubuntu-26.04
     timeout-minutes: 5
     steps:
@@ -2421,7 +2468,7 @@ jobs:
             $fork_e2e == "false" and all(to_entries[]; .value.result == "success" or (.value.result == "skipped" and (
             ($full == "false" and .key != "changes") or
             ($host == "false" and (.key | IN("sandbox", "secure-host", "secure-host-options", "world-write", "world-write-runtime", "secure-host-image", "secure-host-write-policy"))) or
-            ($e2e == "false" and (.key | IN("proposals", "e2e-proposals", "e2e-deterministic", "e2e-scratch", "e2e-full", "e2e-limit", "e2e-write-policy", "e2e-event", "e2e-analysis", "e2e-analysis-refused", "e2e-secondary", "e2e-secondary-refused", "e2e-people", "e2e-items-scratch", "e2e-items", "e2e-threads-scratch", "e2e-threads", "e2e-check-run", "e2e-review", "e2e-dispatch", "e2e-compose", "e2e-dispatch-verify", "e2e-verify"))) or
+            ($e2e == "false" and (.key | IN("proposals", "e2e-proposals", "e2e-deterministic", "e2e-first-run", "e2e-scratch", "e2e-full", "e2e-limit", "e2e-write-policy", "e2e-event", "e2e-analysis", "e2e-analysis-refused", "e2e-secondary", "e2e-secondary-refused", "e2e-people", "e2e-items-scratch", "e2e-items", "e2e-threads-scratch", "e2e-threads", "e2e-check-run", "e2e-review", "e2e-dispatch", "e2e-compose", "e2e-dispatch-verify", "e2e-verify"))) or
             (.key == "e2e-check-run" and $event == "push") or
             (.key == "e2e-review" and $review != "true"))))
         run: >-

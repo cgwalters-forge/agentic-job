@@ -7968,6 +7968,7 @@ const GATES: &[(&str, &[&str])] = &[
             "proposals",
             "e2e-proposals",
             "e2e-deterministic",
+            "e2e-first-run",
             "e2e-scratch",
             "e2e-full",
             "e2e-limit",
