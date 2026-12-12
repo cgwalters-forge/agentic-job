@@ -61,6 +61,22 @@ inference or additional secret.
 | `review` | Open pull request against the configured base | [Verdict](review.md#the-verdict) on the pinned head (including forks) or no publication; may add one bounded label. Not merge approval. |
 | `fix` | Open pull request | Pushes to the authorized head branch; redispatch if it moves. Off by default; enable `push_to_pull_request_branch` with branch globs in the [bounds](safe-outputs.md#pushing-to-a-pull-requests-branch). |
 
+When a triage or research dispatch answers a comment, set the optional
+`source-comment` input (for example, `gh workflow run dispatch.yml` with
+`-f source-comment=URL` alongside the required inputs). Accepted forms are
+`https://github.com/OWNER/REPO/issues/N#issuecomment-ID` for an issue and
+`https://github.com/OWNER/REPO/pull/N#issuecomment-ID` for a pull request.
+Use the exact item repository spelling and item number, with a positive decimal
+comment ID. Enterprise hosts and inline review comments (`#discussion_r…`)
+are not supported. Sessions and other profiles ignore this input, and `task`
+is never parsed for it.
+
+Dispatch checks the link's form, not whether the comment exists or belongs to
+the item. It does not fetch the comment or grant permission to read it. Use a
+link the agent can read: it is asked to open its reply with the link and a short
+restatement of the question. If it cannot read the comment, it is asked to say
+so and answer from `task` without guessing. The comment is untrusted data.
+
 For implement, fix or a cross-repository dispatch, set `APPLY_ENVIRONMENT`
 to an environment restricted to the protected default branch and store
 [`SAFE_OUTPUTS_PAT`](workflow.md#the-apply-job-and-its-token) there for a
