@@ -127,6 +127,7 @@ class RepositoryLinksTest(unittest.TestCase):
         page = (ROOT / "site/dist/docs/quickstart/index.html").read_text()
         headings = re.findall(r'<h2 id="([^"]+)">', page)
         self.assertEqual(headings[:3], ["github", "gitlab", "forgejo"])
+        self.assertIn('<a href="../troubleshooting/">', page)
         self.assertNotIn('id="check-a-local-hand-back"', page)
         contributing = (ROOT / "site/dist/docs/contributing/index.html").read_text()
         self.assertIn('id="check-a-local-hand-back"', contributing)
