@@ -33,6 +33,10 @@ on:
       task:
         type: string
         required: true
+      source-comment:
+        description: Conversation-comment permalink for a triage or research reply
+        type: string
+        default: ""
       repo:
         type: string
         required: true
@@ -69,6 +73,10 @@ on:
         description: Public task for the agent
         type: string
         required: true
+      source-comment:
+        description: Conversation-comment permalink for a triage or research reply
+        type: string
+        default: ""
       repo:
         description: Public target repository, OWNER/NAME, allowed by the bounds
         type: string
@@ -170,6 +178,7 @@ jobs:
           PROFILE: ${{ inputs.kind }}
           BASE: ${{ inputs.base }}
           TASK: ${{ inputs.task }}
+          SOURCE_COMMENT: ${{ inputs.source-comment }}
           SESSION: ${{ inputs.session }}
           SCRIPTED: ${{ inputs.scripted }}
           # A scripted run names none: it runs on hosted Ubuntu.

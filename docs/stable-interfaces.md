@@ -27,7 +27,8 @@ keeps working with the next release in the same major version.
 
 Where a page documents the values a stable input or key takes, such as
 `base: pr:N` ([dispatch](dispatch.md)) or `status-comment-mode`'s `edit` and
-`add`, those values are stable too.
+`add`, those values are stable too. The optional `source-comment` input to
+`dispatch.yml` and its documented conversation-comment forms are also stable.
 
 Everything not listed here is internal and may change in any release. That
 includes the inputs of the other workflows and actions (`policy.yml`,

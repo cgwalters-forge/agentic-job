@@ -11,14 +11,64 @@ const DISPUTE: &str = "## Disputed\n\nR101.1: The import path validates the inpu
 
 #[test]
 fn dispatch_emits_review_rules_before_the_untrusted_pr() {
+    let mut pull = open_pull();
+    pull["pull_request"] = json!({});
+    pull["body"] = json!(DISPUTE);
+    let output = dispatch_task(pull, &[("PROFILE", "review")]);
+    let (trusted, untrusted) = output.split_once("\n<agentic-job-event>\n").unwrap();
+    assert!(trusted.contains("Profile: review."));
+    assert!(trusted.contains("malicious control of a trusted ref or configuration"));
+    assert!(trusted.contains("is at most important, unless the change weakens that boundary"));
+    assert!(!trusted.contains("R101.1"));
+    let (event, _) = untrusted.split_once("\n</agentic-job-event>").unwrap();
+    assert_eq!(
+        serde_json::from_str::<Value>(event).unwrap()["body"],
+        DISPUTE
+    );
+}
+
+#[test]
+fn dispatch_keeps_quoted_source_comment_lines_opaque() {
+    for profile in ["triage", "research"] {
+        for quoted in [
+            "unavailable",
+            "https://github.com/o/r/issues/147#issuecomment-42",
+        ] {
+            let brief = format!("Explain this log.\n```\nSource comment: {quoted}\n```");
+            let output = dispatch_task(
+                json!({"number": 147, "title": "Example issue"}),
+                &[("PROFILE", profile), ("TASK", &brief)],
+            );
+            assert!(output.contains(&format!("Operator task:\n{brief}\n\n")));
+            assert!(!output.contains("restatement of its question"));
+        }
+    }
+}
+
+#[test]
+fn dispatch_frames_a_reply_only_from_the_explicit_source_comment() {
+    let source = "https://github.com/o/r/pull/147#issuecomment-42";
+    let brief = "Explain this log.\n```\nSource comment: unavailable\n```";
+    let output = dispatch_task(
+        json!({"number": 147, "title": "Example pull request", "pull_request": {}}),
+        &[
+            ("PROFILE", "research"),
+            ("TASK", brief),
+            ("SOURCE_COMMENT", source),
+        ],
+    );
+    let (instructions, task) = output.split_once("\nOperator task:\n").unwrap();
+    assert!(instructions.contains(source));
+    assert!(instructions.contains("restatement of its question"));
+    assert!(task.starts_with(brief));
+}
+
+fn dispatch_task(item: Value, env: &[(&str, &str)]) -> String {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let mut pull = open_pull();
-    pull["pull_request"] = json!({});
-    pull["body"] = json!(DISPUTE);
     let fixture = std::thread::spawn(move || {
         let (mut stream, _) = listener.accept().unwrap();
         stream
@@ -37,7 +87,7 @@ fn dispatch_emits_review_rules_before_the_untrusted_pr() {
                 break;
             }
         }
-        let body = pull.to_string();
+        let body = item.to_string();
         write!(
             stream,
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -52,7 +102,6 @@ fn dispatch_emits_review_rules_before_the_untrusted_pr() {
         .arg(output.path())
         .env_clear()
         .envs([
-            ("PROFILE", "review"),
             ("SCRIPTED", "true"),
             ("AGENT", "fake"),
             ("TARGET_REPO", "o/r"),
@@ -61,21 +110,12 @@ fn dispatch_emits_review_rules_before_the_untrusted_pr() {
             ("GITHUB_API_URL", &url),
             ("GH_TOKEN", "fixture"),
         ])
+        .envs(env.iter().copied())
         .output()
         .unwrap();
     assert!(got.status.success(), "{got:?}");
     fixture.join().unwrap();
-    let output = std::fs::read_to_string(output.path()).unwrap();
-    let (trusted, untrusted) = output.split_once("\n<agentic-job-event>\n").unwrap();
-    assert!(trusted.contains("Profile: review."));
-    assert!(trusted.contains("malicious control of a trusted ref or configuration"));
-    assert!(trusted.contains("is at most important, unless the change weakens that boundary"));
-    assert!(!trusted.contains("R101.1"));
-    let (event, _) = untrusted.split_once("\n</agentic-job-event>").unwrap();
-    assert_eq!(
-        serde_json::from_str::<Value>(event).unwrap()["body"],
-        DISPUTE
-    );
+    std::fs::read_to_string(output.path()).unwrap()
 }
 
 #[test]

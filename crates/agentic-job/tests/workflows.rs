@@ -9909,6 +9909,7 @@ if grep -qx "$n" lost; then echo 'unexpected end of JSON input' >&2; exit 1; fi
 /// new permission. `session` and `idle-minutes` go to agentic-job.yml's
 /// inputs of the same names, and `runner` only names an entry of the
 /// caller's AGENT_RUNNERS, which `agentic-job dispatch` checks.
+/// `source-comment` frames the task without changing its routing.
 #[test]
 fn dispatch_takes_only_its_named_inputs() {
     let doc = definition("dispatch.yml");
@@ -9922,6 +9923,7 @@ fn dispatch_takes_only_its_named_inputs() {
         inputs,
         [
             "task",
+            "source-comment",
             "repo",
             "item",
             "item-repo",
@@ -10342,6 +10344,21 @@ fn a_dispatched_review_maps_only_a_known_pool() {
 #[test]
 fn the_dispatch_callers_inputs_and_outputs_are_wired() {
     let dispatch = definition("dispatch.yml");
+    for trigger in ["workflow_call", "workflow_dispatch"] {
+        let input = &dispatch["on"][trigger]["inputs"]["source-comment"];
+        assert_eq!(input["type"].as_str(), Some("string"), "{trigger}");
+        assert_eq!(input["default"].as_str(), Some(""), "{trigger}");
+    }
+    let target = dispatch["jobs"]["target"]["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|step| step["id"].as_str() == Some("target"))
+        .unwrap();
+    assert_eq!(
+        target["env"]["SOURCE_COMMENT"].as_str(),
+        Some("${{ inputs.source-comment }}")
+    );
     let with = &dispatch["jobs"]["run"]["with"];
     assert_eq!(
         with["agent-skills"].as_str(),
