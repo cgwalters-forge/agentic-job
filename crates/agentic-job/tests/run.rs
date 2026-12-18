@@ -3805,7 +3805,7 @@ fn a_change_outlives_its_providers_failure() {
     // error, the exit, how the summary files it, the times it was resent,
     // what the provider did)
     type Error = fn(&str) -> String;
-    let cases: [(_, _, Error, _, _, _, _); 3] = [
+    let cases: [(_, _, Error, _, _, _, _); 4] = [
         (
             "provider-changed",
             vec![canary(), change.clone()],
@@ -3822,6 +3822,15 @@ fn a_change_outlives_its_providers_failure() {
             EXIT_FAILURE,
             "inference_overloaded",
             6,
+            "",
+        ),
+        (
+            "provider-refused-content",
+            vec![canary()],
+            |_| "This content was flagged for possible cybersecurity risk.".to_owned(),
+            EXIT_FAILURE,
+            "inference_refused",
+            0,
             "",
         ),
         (
