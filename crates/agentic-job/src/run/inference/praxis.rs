@@ -1,16 +1,20 @@
 //! Compatibility with the existing Praxis broker: route defaults, run
 //! registration and takeover, usage records, and finalization.
 
+use std::io::ErrorKind;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, ensure};
 use serde_json::Value;
+use ureq::unversioned::resolver::{DefaultResolver, ResolvedSocketAddrs, Resolver};
+use ureq::unversioned::transport::{DefaultConnector, NextTimeout};
 
 use crate::session::budget::CountUnavailable;
 
 use super::{
     Answer, Attempt, Ended, HTTP_TIMEOUT, Identity, Method, NEVER, OIDC_TOKEN_VAR, OIDC_URL_VAR,
-    OidcRequest, RUN_TOKEN_VAR, Retry, Stopped, Token, base_url, bearer, http, send, send_observed,
+    OidcRequest, RUN_TOKEN_VAR, Retry, Stopped, Token, base_url, bearer, http, http_config, send,
+    send_observed,
 };
 
 const RUNS_PATH: &str = "/v1/runs";
@@ -154,17 +158,94 @@ impl RegistrationFailure {
         }
     }
 
-    fn unreadable_reply(status: Option<u16>, expected: u16) -> (Option<Self>, String) {
+    fn unreadable_reply(
+        status: Option<u16>,
+        expected: u16,
+        error: &ureq::Error,
+    ) -> (Option<Self>, String) {
         match status {
             None => (
                 Some(Self::Unreachable),
-                "cannot reach the inference proxy".into(),
+                format!(
+                    "cannot reach the inference proxy ({})",
+                    transport_reason(error)
+                ),
             ),
             Some(status) => (
                 (status != expected).then_some(Self::Denied),
                 format!("cannot read the inference proxy's answer (HTTP {status})"),
             ),
         }
+    }
+}
+
+/// The default resolver can return a generic I/O error. Tag it at the DNS
+/// boundary, where we know which operation failed, without changing lookup
+/// behavior or inspecting the resolver's platform-specific message.
+#[derive(Debug, Default)]
+struct BrokerResolver(DefaultResolver);
+
+impl Resolver for BrokerResolver {
+    fn resolve(
+        &self,
+        uri: &ureq::http::Uri,
+        config: &ureq::config::Config,
+        timeout: NextTimeout,
+    ) -> Result<ResolvedSocketAddrs, ureq::Error> {
+        self.0
+            .resolve(uri, config, timeout)
+            .map_err(|err| match err {
+                ureq::Error::Io(_) => ureq::Error::HostNotFound,
+                err => err,
+            })
+    }
+}
+
+fn transport_reason(error: &ureq::Error) -> &'static str {
+    match error {
+        ureq::Error::Timeout(_) => "timeout",
+        ureq::Error::HostNotFound => "DNS lookup failed",
+        ureq::Error::Tls(_) | ureq::Error::Rustls(_) | ureq::Error::TlsRequired => "TLS failed",
+        ureq::Error::Io(err) => match err.kind() {
+            ErrorKind::ConnectionRefused => "connection refused",
+            ErrorKind::TimedOut => "timeout",
+            // The TLS stream can wrap a handshake error in an I/O error.
+            _ if err
+                .get_ref()
+                .is_some_and(|cause| cause.is::<tokio_rustls::rustls::Error>()) =>
+            {
+                "TLS failed"
+            }
+            _ => "transport error",
+        },
+        _ => "transport error",
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn registration_transport_reasons_use_only_fixed_labels() {
+    let detail = "endpoint and raw transport detail";
+    for (error, reason) in [
+        (ureq::Error::HostNotFound, "DNS lookup failed"),
+        (ureq::Error::Timeout(ureq::Timeout::Global), "timeout"),
+        (
+            ureq::Error::Io(std::io::Error::new(ErrorKind::ConnectionRefused, detail)),
+            "connection refused",
+        ),
+        (
+            ureq::Error::Io(std::io::Error::new(
+                ErrorKind::InvalidData,
+                tokio_rustls::rustls::Error::General(detail.into()),
+            )),
+            "TLS failed",
+        ),
+        (ureq::Error::BadUri(detail.into()), "transport error"),
+    ] {
+        let (failure, message) = RegistrationFailure::unreadable_reply(None, 201, &error);
+        assert!(matches!(failure, Some(RegistrationFailure::Unreachable)));
+        assert!(message.ends_with(&format!("({reason})")), "{message}");
+        assert!(!message.contains(detail));
     }
 }
 
@@ -184,7 +265,11 @@ pub(super) struct Broker {
 impl Broker {
     pub(super) fn new(root: &str) -> Self {
         Self {
-            http: http(),
+            http: ureq::Agent::with_parts(
+                http_config(),
+                DefaultConnector::default(),
+                BrokerResolver::default(),
+            ),
             root: root.to_owned(),
         }
     }
@@ -258,9 +343,9 @@ impl Broker {
                 &mut status,
             ) {
                 Ok(answer) => answer,
-                Err(_) => {
+                Err(err) => {
                     lost += 1;
-                    let (category, why) = RegistrationFailure::unreadable_reply(status, 201);
+                    let (category, why) = RegistrationFailure::unreadable_reply(status, 201, &err);
                     failure = category;
                     return Attempt::Again(why);
                 }
@@ -390,8 +475,8 @@ impl Broker {
         let mut status = None;
         let answer = match self.own(Method::Get, token, &mut status) {
             Ok(answer) => answer,
-            Err(_) => {
-                let (category, why) = RegistrationFailure::unreadable_reply(status, 200);
+            Err(err) => {
+                let (category, why) = RegistrationFailure::unreadable_reply(status, 200, &err);
                 *failure = category;
                 return Attempt::Again(why);
             }

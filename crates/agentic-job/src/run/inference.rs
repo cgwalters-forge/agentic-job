@@ -607,6 +607,10 @@ impl Answer {
 }
 
 fn http() -> ureq::Agent {
+    http_config().into()
+}
+
+fn http_config() -> ureq::config::Config {
     ureq::Agent::config_builder()
         .timeout_global(Some(HTTP_TIMEOUT))
         // A refusal is an answer to read, not an error.
@@ -620,7 +624,6 @@ fn http() -> ureq::Agent {
         // an answer that says it does.
         .max_redirects(0)
         .build()
-        .into()
 }
 
 /// The requests the run API and the identity token take: none has a

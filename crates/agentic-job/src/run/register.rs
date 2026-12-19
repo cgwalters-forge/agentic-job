@@ -150,39 +150,3 @@ pub fn run(args: &Args) -> Result<Exit> {
     );
     Ok(Exit::Success)
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn registration_failure_reports_to_each_writable_destination() {
-        for output_writable in [false, true] {
-            let dir = tempfile::tempdir().unwrap();
-            let output = dir.path().join("output");
-            let summary = if output_writable {
-                std::fs::write(&output, "").unwrap();
-                dir.path().join("missing/summary.json")
-            } else {
-                dir.path().join("summary.json")
-            };
-            let args = Args {
-                config: dir.path().join("config.toml"),
-                output: output.clone(),
-                summary: Some(summary.clone()),
-            };
-            assert!(report_failure(&args, RegistrationFailure::Denied).is_err());
-            if output_writable {
-                assert_eq!(
-                    std::fs::read_to_string(output).unwrap(),
-                    "failure-class=registration_denied\n"
-                );
-                assert!(!summary.exists());
-            } else {
-                let report: serde_json::Value =
-                    serde_json::from_slice(&std::fs::read(summary).unwrap()).unwrap();
-                assert_eq!(report["failures"][0]["kind"], "registration_denied");
-            }
-        }
-    }
-}

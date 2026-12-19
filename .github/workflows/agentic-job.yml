@@ -635,7 +635,11 @@ jobs:
           JOB_DIR: ${{ github.workspace }}/.agentic-job
         run: |
           chmod +x "$JOB_DIR/agentic-job"
-          "$JOB_DIR/agentic-job" register --summary "$RUNNER_TEMP/summary.json" --config "$JOB_DIR/config.toml" --output "$GITHUB_OUTPUT"
+          args=()
+          if "$JOB_DIR/agentic-job" register --help | grep -F -- '--summary' >/dev/null; then
+            args+=(--summary "$RUNNER_TEMP/summary.json")
+          fi
+          "$JOB_DIR/agentic-job" register --config "$JOB_DIR/config.toml" --output "$GITHUB_OUTPUT" "${args[@]}"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: ${{ failure() && steps.register.outputs.summary-written == 'true' }}
         with:
@@ -692,7 +696,7 @@ jobs:
   # Also after a cancelled or failed run, for its conclusion; its jobs
   # decide from the results whether anything is applied.
   apply:
-    needs: [policy, register, agent, check] # zizmor: ignore[excessive-permissions] Safe outputs and conclusion status require the caller-selected write permissions.
+    needs: [policy, agent, check] # zizmor: ignore[excessive-permissions] Safe outputs and conclusion status require the caller-selected write permissions.
     if: ${{ always() && needs.policy.result == 'success' }}
     uses: ./.github/workflows/apply.yml # zizmor: ignore[self-repository] Call the reusable workflow from this revision.
     secrets:
@@ -708,4 +712,3 @@ jobs:
       policy: ${{ toJSON(needs.policy.outputs) }}
       agent: ${{ toJSON(needs.agent) }}
       check: ${{ toJSON(needs.check) }}
-      registration-failure-class: ${{ needs.register.outputs.failure-class }}

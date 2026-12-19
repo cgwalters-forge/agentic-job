@@ -188,7 +188,7 @@ pub struct Args {
     pub runner_gate: bool,
     /// Let the bundled run action distinguish pre-start registration failures
     /// from other exit-4 outcomes without reading unchecked staging files.
-    #[arg(long, hide = true)]
+    #[arg(long)]
     pub registration_exit_codes: bool,
 }
 

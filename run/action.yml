@@ -306,13 +306,20 @@ runs:
           false) ;;
           *) echo '::error::runner-gate must be true or false'; exit 1 ;;
         esac
-        "$binary" run --runner-home "$RUNNER_HOME" --registration-exit-codes --policy "$JOB_DIR/policy.json" --task "$JOB_DIR/task.md" --meta "$JOB_DIR/meta.json" --out "$JOB_DIR/out" "$@" || state=$?
+        registration_codes=false
+        if "$binary" run --help | grep -F -- '--registration-exit-codes' >/dev/null; then
+          registration_codes=true
+          set -- "$@" --registration-exit-codes
+        fi
+        "$binary" run --runner-home "$RUNNER_HOME" --policy "$JOB_DIR/policy.json" --task "$JOB_DIR/task.md" --meta "$JOB_DIR/meta.json" --out "$JOB_DIR/out" "$@" || state=$?
         echo '::endgroup::'
         registration=
-        case "$state" in
-          5) state=4; registration=registration_unreachable ;;
-          6) state=4; registration=registration_denied ;;
-        esac
+        if [ "$registration_codes" = true ]; then
+          case "$state" in
+            5) state=4; registration=registration_unreachable ;;
+            6) state=4; registration=registration_denied ;;
+          esac
+        fi
         if [ -n "$registration" ] && [ -f "$JOB_DIR/out/work/staging/run/summary.json" ]; then
           echo 'registration-summary=true' >> "$GITHUB_OUTPUT"
         fi

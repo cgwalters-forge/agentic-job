@@ -612,6 +612,71 @@ fn registration_failures_keep_the_agent_from_starting() {
 }
 
 #[test]
+fn run_action_reports_registration_denied_with_the_built_cli() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let proxy = Proxy::start();
+    proxy.fail_registrations([Fault::Status(403, "private gateway detail")]);
+    let job = Job::new("run-action-registration-denied");
+    job.own_repository();
+    job.script(&json!([{"write": {"path": "{home}/agent-started", "content": "yes"}}]));
+    // Use the fixture's read-only config, rather than installing the
+    // default root-owned config on the test machine.
+    let command = job.own_command(&own_config(&plain(&proxy)));
+    job.write(
+        "agentic-job",
+        "#!/bin/bash\ncommand=$1; shift\nexec \"$TEST_BINARY\" \"$command\" --config config.toml \"$@\"\n",
+    );
+    std::fs::set_permissions(
+        job.path("agentic-job"),
+        std::fs::Permissions::from_mode(0o755),
+    )
+    .unwrap();
+    let action =
+        yaml_rust2::YamlLoader::load_from_str(include_str!("../../../run/action.yml")).unwrap();
+    let step = action[0]["runs"]["steps"]
+        .as_vec()
+        .unwrap()
+        .iter()
+        .find(|step| step["name"].as_str() == Some("Run the agent"))
+        .unwrap();
+    let mut shell = Command::new("bash");
+    for (name, value) in command.get_envs() {
+        if let Some(value) = value {
+            shell.env(name, value);
+        } else {
+            shell.env_remove(name);
+        }
+    }
+    let result = Finished::of(
+        shell
+            .args(["-eo", "pipefail", "-c", step["run"].as_str().unwrap()])
+            .current_dir(&job.dir)
+            .env("TEST_BINARY", BIN)
+            .env("JOB_DIR", &job.dir)
+            .env("RUNNER_HOME", job.path(HOME_DIR))
+            .env("RUNNER_GATE", "false")
+            .env("REVIEW_HEAD", "")
+            .env("WATCH_ITEM", "")
+            .env("GITHUB_OUTPUT", job.path("step-output"))
+            .env("GITHUB_STEP_SUMMARY", job.path("step-summary"))
+            .output()
+            .unwrap(),
+    );
+    assert_eq!(result.code, Some(0), "{}", result.all());
+    assert_eq!(
+        job.text("step-output"),
+        "registration-summary=true\nexit=4\nfailure-class=registration_denied\n"
+    );
+    assert_eq!(
+        job.json("out/work/staging/run/summary.json")["failures"][0]["kind"],
+        "registration_denied"
+    );
+    assert!(!job.path(&format!("{HOME_DIR}/agent-started")).exists());
+    assert_eq!(proxy.seen(), ["POST /v1/runs"]);
+}
+
+#[test]
 fn job_model_deprecation_is_recorded_once() {
     for model in ["", "model = 'legacy'\n"] {
         let proxy = Proxy::start();

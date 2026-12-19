@@ -280,15 +280,27 @@ fn the_register_command_writes_the_token_to_its_output_alone() {
 fn registration_failures_emit_a_class_without_a_run_token() {
     let proxy = Proxy::start();
     let private_detail = "private fixture detail from the gateway";
-    proxy.fail_registrations([Fault::Status(403, private_detail)]);
-    for (url, class) in [
-        ("http://127.0.0.1:1", "registration_unreachable"),
-        (&proxy.url, "registration_denied"),
+    proxy.fail_registrations((0..3).map(|_| Fault::Status(403, private_detail)));
+    for (url, class, reason, output_writable, summary_writable) in [
+        (
+            "http://127.0.0.1:1",
+            "registration_unreachable",
+            "connection refused",
+            true,
+            true,
+        ),
+        (&*proxy.url, "registration_denied", "HTTP 403", true, true),
+        (&*proxy.url, "registration_denied", "HTTP 403", false, true),
+        (&*proxy.url, "registration_denied", "HTTP 403", true, false),
     ] {
         let dir = tempfile::tempdir().unwrap();
         let config = dir.path().join("config.toml");
         let output = dir.path().join("output");
-        let summary = dir.path().join("summary.json");
+        let summary = dir.path().join(if summary_writable {
+            "summary.json"
+        } else {
+            "missing/summary.json"
+        });
         std::fs::write(
             &config,
             format!(
@@ -297,7 +309,9 @@ fn registration_failures_emit_a_class_without_a_run_token() {
             ),
         )
         .unwrap();
-        std::fs::write(&output, "").unwrap();
+        if output_writable {
+            std::fs::write(&output, "").unwrap();
+        }
         let got = std::process::Command::new(env!("CARGO_BIN_EXE_agentic-job"))
             .arg("register")
             .arg("--config")
@@ -312,23 +326,52 @@ fn registration_failures_emit_a_class_without_a_run_token() {
             .env_remove(STEP_DEBUG_VAR)
             .output()
             .unwrap();
-        assert!(!got.status.success(), "{got:?}");
-        assert_eq!(
-            std::fs::read_to_string(output).unwrap(),
-            format!("failure-class={class}\nsummary-written=true\n"),
-            "{got:?}"
-        );
-        let text = std::fs::read_to_string(summary).unwrap();
-        let summary: serde_json::Value = serde_json::from_str(&text).unwrap();
-        assert_eq!(summary["result"], "failure");
-        assert_eq!(summary["failures"][0]["kind"], class);
-        for diagnostic in [&text, &String::from_utf8(got.stderr).unwrap()] {
+        assert_eq!(got.status.code(), Some(2), "{got:?}");
+        if output_writable {
+            let marker = if summary_writable {
+                "summary-written=true\n"
+            } else {
+                ""
+            };
+            assert_eq!(
+                std::fs::read_to_string(&output).unwrap(),
+                format!("failure-class={class}\n{marker}"),
+                "{got:?}"
+            );
+        } else {
+            assert!(!output.exists());
+        }
+        let text = if summary_writable {
+            let text = std::fs::read_to_string(&summary).unwrap();
+            let report: serde_json::Value = serde_json::from_str(&text).unwrap();
+            assert_eq!(report["result"], "failure");
+            assert_eq!(report["failures"][0]["kind"], class);
+            assert!(!text.contains(reason));
+            text
+        } else {
+            assert!(!summary.exists());
+            String::new()
+        };
+        let stderr = String::from_utf8(got.stderr).unwrap();
+        assert!(stderr.contains(reason), "{stderr}");
+        for diagnostic in [&text, &stderr] {
             for excluded in [url, REQUEST_BEARER, private_detail] {
                 assert!(!diagnostic.contains(excluded), "{diagnostic}");
             }
         }
     }
-    assert_eq!(proxy.seen(), ["GET /oidc", "GET /oidc", "POST /v1/runs"]);
+    assert_eq!(
+        proxy.seen(),
+        [
+            "GET /oidc",
+            "GET /oidc",
+            "POST /v1/runs",
+            "GET /oidc",
+            "POST /v1/runs",
+            "GET /oidc",
+            "POST /v1/runs"
+        ]
+    );
     assert!(proxy.live_tokens().is_empty());
 }
 
