@@ -570,6 +570,48 @@ fn plain(proxy: &Proxy) -> String {
 }
 
 #[test]
+fn registration_failures_keep_the_agent_from_starting() {
+    let proxy = Proxy::start();
+    let private_detail = "private fixture detail from the gateway";
+    proxy.fail_registrations([Fault::Status(403, private_detail)]);
+    for (url, class, exit) in [
+        ("http://127.0.0.1:1", "registration_unreachable", 5),
+        (&proxy.url, "registration_denied", 6),
+    ] {
+        let job = Job::new(class);
+        job.own_repository();
+        job.script(&json!([{"write": {"path": "{home}/agent-started", "content": "yes"}}]));
+        let config = own_config(&format!("[inference]\nurl = '{url}'\nregister = 'plain'\n"));
+        let got = Finished::of(
+            job.own_command(&config)
+                .arg("--registration-exit-codes")
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(got.code, Some(exit), "{}", got.all());
+        assert!(!job.path(&format!("{HOME_DIR}/agent-started")).exists());
+        assert!(!job.path("out/safe-outputs").exists());
+        let summary = job.json("out/work/staging/run/summary.json");
+        assert_eq!(summary["result"], "failure");
+        assert_eq!(summary["failures"][0]["kind"], class);
+        for diagnostic in [summary.to_string(), got.stderr] {
+            assert!(!diagnostic.contains(url), "{diagnostic}");
+            assert!(!diagnostic.contains(private_detail), "{diagnostic}");
+        }
+        if class == "registration_denied" {
+            assert_eq!(proxy.seen(), ["POST /v1/runs"]);
+            assert!(proxy.live_tokens().is_empty());
+            // The same out directory can be reused after the gateway recovers.
+            proxy.admit_unproven();
+            std::fs::remove_file(job.path(&format!("{HOME_DIR}/{SCRIPT_PATH}"))).unwrap();
+            let retried = job.own_run(&config);
+            assert_eq!(retried.code, Some(EXIT_SUCCESS), "{}", retried.all());
+            assert_eq!(job.json("out/run/summary.json")["result"], "success");
+        }
+    }
+}
+
+#[test]
 fn job_model_deprecation_is_recorded_once() {
     for model in ["", "model = 'legacy'\n"] {
         let proxy = Proxy::start();

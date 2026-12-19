@@ -3,8 +3,8 @@
 //! holds no `id-token: write`. With that permission any step of the job,
 //! and anything that becomes the runner's user, can mint identity tokens
 //! for any audience, not only the broker's (tracker#674). This job runs
-//! this binary and nothing of the agent's; what leaves it is the broker's
-//! run token alone: narrow, capped by the broker, expiring, and ended by
+//! this binary and nothing of the agent's; on success what leaves it is the
+//! broker's run token alone: narrow, capped by the broker, expiring, and ended by
 //! `run`, which takes it over from [`inference::RUN_TOKEN_VAR`].
 //!
 //! The token is appended to `--output`, the step's `$GITHUB_OUTPUT`, as
@@ -44,7 +44,8 @@ use std::path::PathBuf;
 use anyhow::{Context, Result, ensure};
 use clap::Args as ClapArgs;
 
-use super::inference::{self, Identity, Mode, NEVER, OidcRequest, Retry, Run};
+use super::inference::{self, Identity, Mode, NEVER, OidcRequest, RegistrationFailure, Retry, Run};
+use super::summary;
 use crate::config::Config;
 use crate::exit::Exit;
 
@@ -68,6 +69,27 @@ pub struct Args {
     /// The file the token is appended to as `run-token=TOKEN`: the step's $GITHUB_OUTPUT
     #[arg(long, value_name = "FILE")]
     pub output: PathBuf,
+    /// Write a summary.json to this file if the broker registration fails
+    #[arg(long, value_name = "FILE")]
+    pub summary: Option<PathBuf>,
+}
+
+fn report_failure(args: &Args, failure: RegistrationFailure) -> Result<()> {
+    let summary = args
+        .summary
+        .as_deref()
+        .map(|path| summary::write_registration_failure(path, failure))
+        .transpose();
+    let mut output = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&args.output)
+        .context("opening registration step output")?;
+    writeln!(output, "failure-class={}", failure.kind())
+        .context("writing registration failure class")?;
+    if summary?.is_some() {
+        writeln!(output, "summary-written=true").context("reporting registration summary")?;
+    }
+    Ok(())
 }
 
 pub fn run(args: &Args) -> Result<Exit> {
@@ -97,7 +119,14 @@ pub fn run(args: &Args) -> Result<Exit> {
         Retry::default(),
         checked.limits.timeout_s,
         NEVER,
-    )?;
+    )
+    .inspect_err(|err| {
+        if let Some(&failure) = err.downcast_ref::<RegistrationFailure>()
+            && let Err(why) = report_failure(args, failure)
+        {
+            eprintln!("warning: {why}");
+        }
+    })?;
     // Only on Forgejo: GitHub would honour the mask and drop the output.
     // The runner takes the line from stdout as a command and logs `***`;
     // `Token`'s characters need no escaping in it.
@@ -120,4 +149,40 @@ pub fn run(args: &Args) -> Result<Exit> {
         inference::RUN_TOKEN_VAR
     );
     Ok(Exit::Success)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn registration_failure_reports_to_each_writable_destination() {
+        for output_writable in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let output = dir.path().join("output");
+            let summary = if output_writable {
+                std::fs::write(&output, "").unwrap();
+                dir.path().join("missing/summary.json")
+            } else {
+                dir.path().join("summary.json")
+            };
+            let args = Args {
+                config: dir.path().join("config.toml"),
+                output: output.clone(),
+                summary: Some(summary.clone()),
+            };
+            assert!(report_failure(&args, RegistrationFailure::Denied).is_err());
+            if output_writable {
+                assert_eq!(
+                    std::fs::read_to_string(output).unwrap(),
+                    "failure-class=registration_denied\n"
+                );
+                assert!(!summary.exists());
+            } else {
+                let report: serde_json::Value =
+                    serde_json::from_slice(&std::fs::read(summary).unwrap()).unwrap();
+                assert_eq!(report["failures"][0]["kind"], "registration_denied");
+            }
+        }
+    }
 }

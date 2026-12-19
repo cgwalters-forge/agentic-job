@@ -47,15 +47,16 @@ fn guarded_kinds(file: &str) -> Vec<Vec<String>> {
 
 #[test]
 fn the_action_and_the_status_comment_take_the_summarys_kinds() {
-    // The action guards the summary's word where it becomes an output
-    // and where the result step reads it back: the summary's kinds and
-    // no other, its own `control_unreachable` included, which no summary
-    // has. Conclude, which sees both, takes both.
+    // The action gets registration classes from dedicated exit codes, not
+    // from an agent's summary. The result step accepts both sources.
     let found = guarded_kinds("run/action.yml");
     assert_eq!(found.len(), 2, "run/action.yml: {found:?}");
-    for kinds in found {
-        assert_eq!(kinds, FAILURE_KINDS, "run/action.yml");
-    }
+    let completed: Vec<_> = FAILURE_KINDS
+        .into_iter()
+        .filter(|kind| !kind.starts_with("registration_"))
+        .collect();
+    assert_eq!(found[0], completed, "run/action.yml");
+    assert_eq!(found[1], FAILURE_KINDS, "run/action.yml");
     let all: Vec<&str> = FAILURE_KINDS
         .iter()
         .copied()
