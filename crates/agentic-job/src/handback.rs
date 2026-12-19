@@ -45,7 +45,14 @@ pub enum Command {
     },
     /// Check what this run would hand back now, as the run checks it after
     /// the session: name each problem and how to fix it
-    Check,
+    Check {
+        /// Run as Claude Code's Stop hook, reading the hook's input on
+        /// standard input: exit 2 with the problems on standard error, which
+        /// sends the agent back to work, but only for a stop no Stop hook
+        /// caused
+        #[arg(long)]
+        stop_hook: bool,
+    },
     /// Print this run's rules for handing back, in full
     Guide,
 }
@@ -93,7 +100,11 @@ impl Command {
                     );
                 }
             }
-            Self::Check => {
+            Self::Check { stop_hook } => {
+                if *stop_hook {
+                    let home = std::env::var_os("HOME").map(PathBuf::from);
+                    return Ok(self::stop_hook(home.as_deref(), std::io::stdin().lock()));
+                }
                 let home = std::env::var_os("HOME").context("HOME is not set")?;
                 let home = Path::new(&home);
                 let report = validate(home, &RunFile::read(home)?)?;
@@ -137,6 +148,71 @@ impl Command {
         }
         Ok(Exit::Success)
     }
+}
+
+/// The exit status with which a Claude Code Stop hook keeps the agent
+/// from stopping, its standard error what the agent is told.
+const STOP_HOOK_BLOCK: u8 = 2;
+
+/// The most of a Stop hook's input read: it quotes the agent's last
+/// message.
+const MAX_HOOK_INPUT_BYTES: u64 = 16 << 20;
+
+/// What the agent sent back to work by the Stop hook is told after the
+/// problems.
+const STOP_HOOK_REASON: &str = "`agentic-job handback check` found the problems above in what \
+                                this run would hand back. Fix each and run the check again \
+                                until it exits 0; if you stop early, record why in your \
+                                hand-back, as the brief says.";
+
+/// `handback check --stop-hook`, the managed Stop hook of a Claude Code
+/// run with `[session] goal`, its INPUT the hook's. It blocks a stop only
+/// where Claude Code says no Stop hook caused the turn it ends
+/// (`stop_hook_active`), so at most once a turn: the session's reminder,
+/// not the hook, decides whether the run failed. An input it cannot read
+/// lets the agent stop, and so does a check that fails to run: that
+/// exits 1, which Claude Code shows and does not block on, never the 2
+/// an error out of a command exits with.
+fn stop_hook(home: Option<&Path>, input: impl std::io::Read) -> Exit {
+    use std::io::Read;
+    let mut bytes = Vec::new();
+    if input
+        .take(MAX_HOOK_INPUT_BYTES)
+        .read_to_end(&mut bytes)
+        .is_err()
+        || !first_stop(&bytes)
+    {
+        return Exit::Success;
+    }
+    let checked = home.context("HOME is not set").and_then(|home| {
+        let run = RunFile::read(home)?;
+        // As the session sets no goal for a run that requires no output.
+        if !capture::requires_output(&run.policy) {
+            return Ok(None);
+        }
+        validate(home, &run).map(Some)
+    });
+    match checked {
+        Ok(None) => Exit::Success,
+        Ok(Some(report)) if report.problems.is_empty() => Exit::Success,
+        Ok(Some(report)) => {
+            for problem in &report.problems {
+                eprintln!("{problem}");
+            }
+            eprintln!("{STOP_HOOK_REASON}");
+            Exit::Command(STOP_HOOK_BLOCK)
+        }
+        Err(err) => {
+            eprintln!("agentic-job handback check --stop-hook: {err:#}");
+            Exit::Failure
+        }
+    }
+}
+
+/// Whether the Stop hook INPUT is of a stop that no Stop hook caused.
+fn first_stop(input: &[u8]) -> bool {
+    serde_json::from_slice::<Value>(input)
+        .is_ok_and(|input| input.get("stop_hook_active") == Some(&Value::Bool(false)))
 }
 
 /// Where `run` tells `handback check` and `handback guide`, under the
@@ -1181,6 +1257,11 @@ fn git_command(repo: &Path) -> Process {
         }
     }
     command.arg("-C").arg(repo);
+    // As the run's own capture: `handback check` also runs as the Stop
+    // hook, which no permission request precedes.
+    for setting in capture::GIT_SETTINGS {
+        command.args(["-c", setting]);
+    }
     command
 }
 
@@ -1356,6 +1437,24 @@ mod tests {
             secondary: None,
         };
         (dir, run)
+    }
+
+    /// The Stop hook blocks nothing it cannot read as a first stop, and
+    /// holds a run that allows no output to none.
+    #[test]
+    fn the_stop_hook_lets_other_stops_end() {
+        let (dir, run) = home(json!({}));
+        let file = dir.path().join(RUN_FILE);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, serde_json::to_vec(&run).unwrap()).unwrap();
+        for input in [
+            &br#"{"hook_event_name": "Stop", "stop_hook_active": false}"#[..],
+            br#"{"hook_event_name": "Stop"}"#,
+            b"not json",
+            b"",
+        ] {
+            assert_eq!(stop_hook(Some(dir.path()), input), Exit::Success);
+        }
     }
 
     #[test]
