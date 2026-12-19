@@ -26,6 +26,8 @@ use agentic_job::config::Config;
 use agentic_job::run::{agent, inference::Endpoint};
 use agentic_job::session::digest::Digest;
 use agentic_job::session::{self, Record};
+use rustix::io::Errno;
+use rustix::process::{Pid, test_kill_process_group};
 use serde_json::{Value, json};
 
 const PACKAGE: &str = "@agentclientprotocol/claude-agent-acp";
@@ -38,6 +40,9 @@ const FILE_TOOLS: &[&str] = &["Read", "Edit", "Write"];
 const MODEL: &str = "claude-haiku-4-5-20251001";
 const WAIT: Duration = Duration::from_secs(25);
 const GATE_OBSERVATION: Duration = Duration::from_millis(750);
+// Allow escalation, but fail well before the gate's failsafe can stop the script.
+const TIMEOUT_CLEANUP_GRACE: Duration = Duration::from_secs(3);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const BASH_TASK: &str = "Run the scripted Bash check for transcript marker bash-gate-fixture.";
 const STARTED: &str = "check-started";
 const RELEASE: &str = "release-check";
@@ -381,18 +386,45 @@ fn bash(answer: SyncSender<Option<ToolUse>>, id: &'static str, input: Value) {
 
 /// A failsafe keeps the fixture bounded even if the test never opens the gate.
 fn gated_check(prefix: &str) -> String {
+    let started = if prefix.is_empty() {
+        format!(": > {STARTED}")
+    } else {
+        // Exercise escalation: the model can get a timeout result before
+        // the SIGKILL that follows an ignored SIGTERM. Read the group from
+        // /proc/self/stat (after the command name: state, ppid, pgid).
+        format!(
+            "trap '' TERM; stat=$(< /proc/self/stat); read -r _ _ pgid _ <<< \"${{stat##*) }}\"; \
+             printf '%s\\n' \"$pgid\" > {prefix}{STARTED}"
+        )
+    };
     format!(
-        ": > {prefix}{STARTED}; for i in $(seq 300); do \
+        "{started}; for i in $(seq 300); do \
          if test -f {prefix}{RELEASE}; then : > {prefix}{FINISHED}; exit {EXIT_CODE}; fi; \
          sleep 0.1; done; exit 99"
     )
+}
+
+fn wait_for_group_exit(pgid: Pid) {
+    let until = Instant::now() + TIMEOUT_CLEANUP_GRACE;
+    loop {
+        match test_kill_process_group(pgid) {
+            Err(Errno::SRCH) => return,
+            Ok(()) | Err(Errno::PERM) => (),
+            Err(error) => panic!("cannot probe process group {pgid:?}: {error}"),
+        }
+        assert!(
+            Instant::now() < until,
+            "timed-out check kept running (process group {pgid:?})"
+        );
+        std::thread::sleep(POLL_INTERVAL);
+    }
 }
 
 fn wait_for(path: &Path) {
     let until = Instant::now() + WAIT;
     while !path.exists() {
         assert!(Instant::now() < until, "{} never appeared", path.display());
-        std::thread::sleep(Duration::from_millis(20));
+        std::thread::sleep(POLL_INTERVAL);
     }
 }
 
@@ -532,7 +564,12 @@ fn bash_transcript(listen: bool) {
             );
             let (next, answer, _) = next_request(&requests);
             let output = result(&next, TIMED);
-            assert!(work.join(format!("{prefix}{STARTED}")).exists());
+            let pgid: i32 = std::fs::read_to_string(work.join(format!("{prefix}{STARTED}")))
+                .unwrap()
+                .trim()
+                .parse()
+                .unwrap();
+            assert!(pgid > 0, "invalid process group {pgid}");
             assert_eq!(output["is_error"], true, "{output}");
             assert!(
                 output["content"]
@@ -541,10 +578,10 @@ fn bash_transcript(listen: bool) {
                     .contains("timed out"),
                 "{output}"
             );
-            // Keep the model turn open: run teardown must not be what stops
-            // a command that the adapter claimed had timed out.
+            // Keep the gate closed until timeout cleanup stops the group, and
+            // keep the turn open so run teardown cannot do that cleanup for it.
+            wait_for_group_exit(Pid::from_raw(pgid).unwrap());
             std::fs::write(work.join(format!("{prefix}{RELEASE}")), "").unwrap();
-            std::thread::sleep(GATE_OBSERVATION);
             assert!(
                 !work.join(format!("{prefix}{FINISHED}")).exists(),
                 "timed-out check kept running"
