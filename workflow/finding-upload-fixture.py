@@ -1,5 +1,6 @@
 """Run the production upload steps on the CLI test's outputs, on Actions."""
 
+import os
 from pathlib import Path
 import sys
 
@@ -16,7 +17,7 @@ root = Path(sys.argv[1])
 routes = ("unflagged", "encrypted", "withheld")
 receipt = f"1:1:{'0' * 64}"
 registration = '{"result":"failure"}'
-if len(sys.argv) == 3:
+if len(sys.argv) >= 3:
     # Compare downloaded bytes, not the YAML spelling of an upload condition.
     downloaded = Path(sys.argv[2])
     prefix = f"finding-{root.name}-"
@@ -28,7 +29,15 @@ if len(sys.argv) == 3:
         f"{prefix}encrypted-protected-run/run.tar.gpg": (root / "encrypted/out/run.tar.gpg").read_bytes(),
     }
     actual = {str(p.relative_to(downloaded)): p.read_bytes() for p in downloaded.rglob("*") if p.is_file()}
-    if actual != expected:
+    missing = sorted({path.split("/", 1)[0] for path in expected.keys() - actual.keys()})
+    if missing:
+        print(f"Missing named finding artifact directories or files: {', '.join(missing)}", file=sys.stderr)
+    retry_missing = sys.argv[3:] == ["--retry-missing"]
+    # The downloader extracts a single match directly into the destination.
+    # With no directory name to verify, allow a retry, never a pass.
+    flat = {(Path(path).name, contents) for path, contents in expected.items()}
+    incomplete = actual.items() <= expected.items() or (len(actual) == 1 and actual.items() <= flat)
+    if actual != expected and not (retry_missing and incomplete):
         sys.exit(f"Unexpected upload contents: got {sorted(actual)}, expected {sorted(expected)}")
     for route in routes:
         marker = root / route / "evidence-uploaded"
@@ -37,6 +46,9 @@ if len(sys.argv) == 3:
                 sys.exit("The unflagged evidence worker did not receive the fixture receipt")
         elif marker.exists():
             sys.exit(f"The evidence worker ran on the {route} route")
+    if missing:
+        with Path(os.environ["GITHUB_OUTPUT"]).open("a") as output:
+            output.write("missing=true\n")
     sys.exit(0)
 
 # The upload boundary starts after the visibility recheck. Replay the run
