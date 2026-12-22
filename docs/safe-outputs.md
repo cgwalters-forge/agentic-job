@@ -223,9 +223,10 @@ bounds for one `add_comment`, collects and checks a fallback review for pull
 request 7, and publishes it to a loopback HTTP server. The long explanation
 fits through check, but the deliberately long provenance footer makes the
 rendered comment overflow. The script prints the retained verdict, truncation
-notice and reviewed SHA; it removes its temporary files and stops the server
-on exit. It uses no real credentials or forge. `GITHUB_SERVER_URL` supplies the
-display links; `GITHUB_API_URL` is where the HTTP requests go.
+notice and reviewed SHA. The printed artifact notice is simulated; there is no
+artifact to retrieve locally. The script removes its temporary files and stops
+the server on exit. It uses no real credentials or forge. `GITHUB_SERVER_URL`
+supplies the display links; `GITHUB_API_URL` is where the HTTP requests go.
 
 The example starts from check's accepted items. Apply normally takes the
 checked verdict from the check job and passes it as `FALLBACK_REVIEW_VERDICT`.
@@ -340,7 +341,8 @@ footer = "> {footer}"
     folded = json.loads(run("review", "fold", "accepted.json", "--head", head, capture=True))
     [comment] = folded["items"]
     suffix = f"\n\nReviewed SHA: {head}"
-    assert comment["body"].endswith(suffix)
+    if not comment["body"].endswith(suffix):
+        raise SystemExit("Folded comment is missing the expected reviewed SHA suffix.")
     comment["body"] = comment["body"][:-len(suffix)]
     comment["publish_suffix"] = suffix
     (work / "agent_output.json").write_text(json.dumps(folded))
@@ -358,11 +360,17 @@ footer = "> {footer}"
         forge.shutdown()
         thread.join()
 
+    if len(posted) != 1:
+        raise SystemExit(f"Expected one posted comment, got {len(posted)}.")
     [body] = posted
-    assert body.startswith("VERDICT: CHANGES\n")
-    assert "truncated; full text in the run artifact" in body
-    assert body.count(suffix) == 1
-    assert "End of explanation." not in body
+    if not body.startswith("VERDICT: CHANGES\n"):
+        raise SystemExit("Posted comment does not start with the expected VERDICT: CHANGES line.")
+    if "truncated; full text in the run artifact" not in body:
+        raise SystemExit("Posted comment is missing the truncation notice.")
+    if body.count(suffix) != 1:
+        raise SystemExit("Posted comment must contain the expected reviewed SHA exactly once.")
+    if "End of explanation." in body:
+        raise SystemExit("Posted comment retained the end of the explanation instead of truncating it.")
     print(body.split("\n\n> ", 1)[0])
 ```
 
