@@ -43,8 +43,9 @@ The [finding flag](docs/harness.md) prevents accidental disclosure after an
 agent reports a finding. Only holders of the private key for the caller's
 certificate can decrypt the uploaded bundle. Without a certificate the
 action withholds the artifacts. Run metadata and a fixed notice remain
-public. The flag does not retract safe outputs the agent chose to publish;
-an agent can still disclose details in a public safe output.
+public. If the agent already disclosed details publicly outside finalization,
+they stay public. The flagged run does not publish safe-output requests staged
+in its hand-back.
 
 For artifact upload authority shared with processes running as the runner UID,
 see [Writes to GitHub's Artifact Service](#writes-to-githubs-artifact-service).
