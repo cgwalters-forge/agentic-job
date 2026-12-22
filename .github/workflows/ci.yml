@@ -362,11 +362,47 @@ jobs:
       - uses: ./finding-upload-action # zizmor: ignore[self-repository] Generated from run/action.yml above.
         with:
           job-dir: ${{ runner.temp }}/finding/${{ github.run_attempt }}/unflagged
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+      # A fresh upload may not be listed or downloadable yet. Retry the
+      # download if it fails or the listing is incomplete. Clear any partial
+      # extraction; unexpected files or bytes fail without another attempt.
+      - id: finding-download-1
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
         with:
           pattern: finding-${{ github.run_attempt }}-*
           path: ${{ runner.temp }}/downloaded-findings
-      - name: Verify finding upload contents
+      - id: finding-verify-1
+        if: ${{ steps.finding-download-1.outcome == 'success' }}
+        run: python3 workflow/finding-upload-fixture.py "$RUNNER_TEMP/finding/$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/downloaded-findings" --retry-missing
+      - id: finding-wait-1
+        if: ${{ steps.finding-download-1.outcome == 'failure' || steps.finding-verify-1.outputs.missing == 'true' }}
+        run: |
+          rm -rf -- "$RUNNER_TEMP/downloaded-findings"
+          sleep 2
+      - id: finding-download-2
+        if: ${{ steps.finding-wait-1.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        continue-on-error: true
+        with:
+          pattern: finding-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/downloaded-findings
+      - id: finding-verify-2
+        if: ${{ steps.finding-download-2.outcome == 'success' }}
+        run: python3 workflow/finding-upload-fixture.py "$RUNNER_TEMP/finding/$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/downloaded-findings" --retry-missing
+      - id: finding-wait-2
+        if: ${{ steps.finding-download-2.outcome == 'failure' || steps.finding-verify-2.outputs.missing == 'true' }}
+        run: |
+          rm -rf -- "$RUNNER_TEMP/downloaded-findings"
+          sleep 2
+      - id: finding-download-3
+        if: ${{ steps.finding-wait-2.outcome == 'success' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: finding-${{ github.run_attempt }}-*
+          path: ${{ runner.temp }}/downloaded-findings
+      # Diagnose what is missing even if the final download step failed.
+      - name: Verify finding upload contents after the final attempt
+        if: ${{ !cancelled() && (steps.finding-download-3.outcome == 'success' || steps.finding-download-3.outcome == 'failure') }}
         run: python3 workflow/finding-upload-fixture.py "$RUNNER_TEMP/finding/$GITHUB_RUN_ATTEMPT" "$RUNNER_TEMP/downloaded-findings"
 
   # Real pinned Vibe, generated configuration and ACP session against a
