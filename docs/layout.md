@@ -57,6 +57,7 @@ One module per command holds that command's arguments and entry point;
 | `redact.rs` | Secret redaction |
 | `tls.rs` | Reading PEM certificates for the commands that choose their own TLS roots |
 | `read_only.rs` | Opening trusted files and checking this uid cannot write them |
+| `reads.rs` | The proposed declared-reads contract: resolving a job's reads against the caller's bounds and comparing grants to the plan, offline only |
 | `bin/` | `fake-agent` and the release and pin tools |
 
 ## The session
