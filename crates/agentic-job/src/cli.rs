@@ -39,7 +39,12 @@ pub enum Command {
     /// Run the agent in the sandbox and take what it hands back
     Run(run::Args),
     /// Protect all artifacts of the current run; this cannot be undone
-    FlagSecurityFinding,
+    #[command(disable_help_flag = true, disable_version_flag = true)]
+    FlagSecurityFinding {
+        /// Confirm that the run's artifacts must be protected
+        #[arg(long, required = true)]
+        confirm: bool,
+    },
     /// Upload staged resource snapshots after the primary artifacts are safe
     UploadEvidence(run::evidence::Upload),
     /// Talk to a session run's agent over its endpoint
@@ -129,7 +134,14 @@ impl Command {
             Self::Sandbox(command) => command.run(),
             Self::SecureHost(command) => command.run(),
             Self::Run(args) => run::run(args),
-            Self::FlagSecurityFinding => run::finding::flag().map(|()| Exit::Success),
+            Self::FlagSecurityFinding { .. } => {
+                // Clap consumes a trailing `--`; require exactly one argument.
+                anyhow::ensure!(
+                    std::env::args_os().len() == 3,
+                    "Usage: agentic-job flag-security-finding --confirm"
+                );
+                run::finding::flag().map(|()| Exit::Success)
+            }
             Self::UploadEvidence(args) => {
                 args.run();
                 Ok(Exit::Success)
