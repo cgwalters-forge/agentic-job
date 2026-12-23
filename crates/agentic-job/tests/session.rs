@@ -800,6 +800,7 @@ fn try_run(
         mcp_servers: Vec::new(),
         watch: setup.watch,
         nudges: setup.nudges,
+        live_resource_log: None,
         sample_resources: setup
             .sample_resources
             .then(agentic_job::session::Samples::default),
@@ -1499,6 +1500,7 @@ fn a_cap_nothing_counts_is_refused() {
         watch: None,
         nudges: false,
         sample_resources: None,
+        live_resource_log: None,
         on_notice: None,
     };
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -4650,6 +4652,7 @@ fn session_shutdown_counts_sockets_taken_by_the_reader() {
         watch: None,
         nudges: false,
         sample_resources: None,
+        live_resource_log: None,
         on_notice: None,
     };
 

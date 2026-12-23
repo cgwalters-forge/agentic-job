@@ -322,7 +322,13 @@ runs:
           log=$(mktemp)
           exec 3>"$log" 4<"$log"
           rm "$log"
-          receipt=$("$binary" "$@" 2>&3 3>&- 4<&-) || state=$?
+          if [[ "$run_help" == *--live-resource-log* ]]; then
+            # The supervisor does not read stdin. Give it the job log on fd 0
+            # for host metrics only, before redirecting stderr to the private spool.
+            receipt=$("$binary" "$@" --live-resource-log 0>&2 2>&3 3>&- 4<&-) || state=$?
+          else
+            receipt=$("$binary" "$@" 2>&3 3>&- 4<&-) || state=$?
+          fi
           case "${receipt%%$'\n'*}" in
             public) cat <&4 >&2 ;;
             preflight) protected=true; cat <&4 >&2 ;;

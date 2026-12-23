@@ -767,6 +767,34 @@ fn finding_normalizes_startup_stall_without_diagnostics() {
 }
 
 #[test]
+fn run_action_routes_only_host_metrics_live() {
+    let job = Job::new("live-resource-log");
+    let result = run_action_step_with_binary(
+        &job,
+        &Command::new(BIN),
+        r#"#!/bin/bash
+if [[ $1 != run || $2 == --help ]]; then exec "$TEST_BINARY" "$@"; fi
+[[ " $* " == *' --live-resource-log '* ]] || exit 1
+printf 'host resources #1: mem_available_mib=2048 swap_used_mib=0 oom_kill=unknown\n' >&0
+printf 'protected\n'
+printf 'host resources #2: mem_available_mib=1024 swap_used_mib=512 oom_kill=yes\n'
+printf 'host resources #3: mem_available_mib=1024 swap_used_mib=512 oom_kill=no\n' >&2
+exit 2
+"#,
+    );
+    assert_eq!(result.code, Some(0), "{}", result.all());
+    assert_eq!(
+        result.stderr.trim(),
+        "host resources #1: mem_available_mib=2048 swap_used_mib=0 oom_kill=unknown"
+    );
+    assert_eq!(job.text("step-output"), "exit=2\nprotected=true\n");
+    assert_eq!(
+        job.text("step-summary"),
+        "Security finding flagged; run artifacts are not public.\n"
+    );
+}
+
+#[test]
 fn finding_action_accepts_only_fixed_finalization_reasons() {
     for (receipt, expected) in [
         ("protected", None), // An older binary's exit 2 is ambiguous.

@@ -201,6 +201,9 @@ pub struct Args {
     /// Include the run action's captured stderr in the encrypted bundle if it fits
     #[arg(long, requires = "artifact_disposition")]
     pub include_supervisor_log: bool,
+    /// Stream host-only samples to the write-only fd 0 supplied by the bundled run action.
+    #[arg(long, requires = "artifact_disposition")]
+    pub live_resource_log: bool,
 }
 
 /// Everything a run is, checked before anything is started or spent.
@@ -1360,6 +1363,7 @@ impl Plan {
         prepared: Prepared,
         run: Option<&Arc<Run>>,
         mcp: Option<&mcp::Local>,
+        live_resource_log: Option<std::fs::File>,
     ) -> Result<(Options, Option<inference::Counter>, log::Shared)> {
         let mut spec = session::agents::builtin(self.kind.as_str())?;
         if self.kind != Kind::Fake {
@@ -1463,6 +1467,7 @@ impl Plan {
             nudges: self.nudges,
             goal: self.goal,
             sample_resources: self.sample_resources.clone(),
+            live_resource_log,
             on_notice: self.evidence.then(|| Arc::new(Notify::new())),
         };
         Ok((options, counter, redactor))
@@ -1988,7 +1993,11 @@ fn protected_interruption(args: &Args) -> Exit {
 /// Runs PLAN, and leaves no run behind that the proxy still takes a
 /// token for. The agent is this process's own user: what it leaves
 /// behind outside its process group runs until the job ends.
-async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
+async fn supervise(
+    plan: Plan,
+    args: &Args,
+    live_resource_log: Option<std::fs::File>,
+) -> Result<Exit> {
     let mut signals = Signals::new()?;
     signals.report = plan.sample_resources.is_some().then(|| postmortem::Report {
         work: plan.sandbox.home.join(clone::WORK_DIR),
@@ -2018,7 +2027,12 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
         Ok(Ok(Ok(prepared))) => {
             let (checkout, model) = (prepared.checkout.clone(), prepared.model.clone());
             let public_base = prepared.public_base.clone();
-            match plan.session(prepared, shared.run().as_ref(), shared.mcp().as_deref()) {
+            match plan.session(
+                prepared,
+                shared.run().as_ref(),
+                shared.mcp().as_deref(),
+                live_resource_log,
+            ) {
                 Err(err) => Stage::Broken(err),
                 // Dropped on a signal, the session kills the wrapper it
                 // started; the agent itself is the sandbox user's, below.
@@ -2322,6 +2336,11 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
 }
 
 pub fn run(args: &Args) -> Result<Exit> {
+    let live_resource_log = if args.live_resource_log {
+        log::host_resources()?
+    } else {
+        None
+    };
     let plan = Plan::load(args).inspect_err(|_| {
         if args.artifact_disposition {
             println!("preflight");
@@ -2334,7 +2353,7 @@ pub fn run(args: &Args) -> Result<Exit> {
         .enable_all()
         .build()
         .context("starting the async runtime")?;
-    let exit = runtime.block_on(supervise(plan, args));
+    let exit = runtime.block_on(supervise(plan, args, live_resource_log));
     // A step of the preparation that a signal interrupted may still be
     // waiting on a request: it is not waited for.
     runtime.shutdown_background();
