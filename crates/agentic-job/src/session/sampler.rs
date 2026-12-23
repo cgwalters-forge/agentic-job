@@ -138,7 +138,15 @@ impl Sampler {
     /// keep time delays the next snapshot rather than bunching them up.
     pub async fn run(self, started: Instant, log: impl Fn(&[String]), live: Option<impl Fn(&str)>) {
         let sampler = Arc::new(self);
-        let mut tick = tokio::time::interval_at(started + FROM, EVERY);
+        let from = FROM;
+        // Integration tests launch the built supervisor, so cfg(test) is not enough.
+        #[cfg(debug_assertions)]
+        let from = if std::env::var_os("AGENTIC_JOB_TEST_SAMPLE_RESOURCES_NOW").is_some() {
+            Duration::ZERO
+        } else {
+            from
+        };
+        let mut tick = tokio::time::interval_at(started + from, EVERY);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
         let mut previous_oom_kills = None;
         for n in 1..=MAX_SNAPSHOTS {
