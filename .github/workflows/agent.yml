@@ -91,6 +91,8 @@ on:
         value: ${{ jobs.agent.outputs.exit }}
       failure-class:
         value: ${{ jobs.agent.outputs.failure-class }}
+      finalization-failure:
+        value: ${{ jobs.agent.outputs.finalization-failure }}
       over-budget:
         value: ${{ jobs.agent.outputs.over-budget }}
       stopped-early:
@@ -131,6 +133,7 @@ jobs:
       # conclude puts it in the status comment, and a caller's
       # dispatcher decides on it (docs/workflow.md).
       failure-class: ${{ steps.run.outputs.failure-class }}
+      finalization-failure: ${{ steps.run.outputs.finalization-failure }}
       over-budget: ${{ steps.run.outputs.over-budget }}
       stopped-early: ${{ steps.run.outputs.stopped-early }}
       cost: ${{ steps.run.outputs.cost }}

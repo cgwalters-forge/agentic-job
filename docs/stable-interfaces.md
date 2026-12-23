@@ -152,7 +152,7 @@ source, so changing them does not roll back a review.
 
 ### Why a run failed
 
-Two outputs say how a run that did not end well ended
+The run outputs say how a run that did not end well ended
 ([why a run failed](workflow.md#why-a-run-failed)). `exit` is the run's exit
 state: 0, 1, 3, 4 or 124 ([exit states](interface.md#exit-states)). An error
 of `run` itself, such as a launch gate refusal before the agent starts,
@@ -197,6 +197,11 @@ that never started. With exit state 4, `stall` means no model request was made
 before the startup deadline.
 Retained binaries without `--startup-exit-codes` report clone failures as
 `startup_failed` rather than `clone_failed`.
+
+For [flagged runs](harness.md#agent-harnesses), `finalization-failure` is
+`certificate_unusable`, `bundle_too_large`, `storage_failure`, or `other`
+when finalization fails. It is empty otherwise, including when the harness
+withholds artifacts because no certificate was configured.
 
 ## The review workflow's dispatch
 

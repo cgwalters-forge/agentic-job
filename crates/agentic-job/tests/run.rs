@@ -698,7 +698,7 @@ fn run_action_step(job: &Job, command: &Command) -> Finished {
     run_action_step_with_binary(
         job,
         command,
-        "#!/bin/bash\ncommand=$1; shift\nexec \"$TEST_BINARY\" \"$command\" --config config.toml \"$@\"\n",
+        "#!/bin/bash\ncommand=$1; shift\nif [[ $command == run && $1 != --help && -n ${TEST_SPOOL_MARKER:-} ]]; then\n  printf 'spool context: %s\\n' \"$TEST_SPOOL_MARKER\" >&2\nfi\nexec \"$TEST_BINARY\" \"$command\" --config config.toml \"$@\"\n",
     )
 }
 
@@ -764,6 +764,44 @@ fn finding_normalizes_startup_stall_without_diagnostics() {
         job.text("step-summary"),
         "Security finding flagged; run artifacts are not public.\n"
     );
+}
+
+#[test]
+fn finding_action_accepts_only_fixed_finalization_reasons() {
+    for (receipt, expected) in [
+        ("protected", None), // An older binary's exit 2 is ambiguous.
+        (
+            "protected\nfinalization_failure=bundle_too_large",
+            Some("bundle_too_large"),
+        ),
+        (
+            "protected\nfinalization_failure=bundle_too_large\nprivate receipt fixture",
+            None,
+        ),
+    ] {
+        let job = Job::new("protected-receipt");
+        let result = run_action_step_with_binary(
+            &job,
+            Command::new(BIN).env("TEST_RECEIPT", receipt),
+            "#!/bin/bash\nif [[ $1 != run || $2 == --help ]]; then exec \"$TEST_BINARY\" \"$@\" | { while IFS= read -r line; do [[ $line == *--include-supervisor-log* ]] || printf '%s\\n' \"$line\"; done; }; exit; fi\nprintf '%s\\n' \"$TEST_RECEIPT\"; exit 2\n",
+        );
+        assert_eq!(result.code, Some(0), "{}", result.all());
+        let outputs = job.text("step-output");
+        assert!(outputs.contains("exit=2\n"));
+        assert!(outputs.contains("protected=true\n"));
+        assert_eq!(
+            outputs
+                .lines()
+                .find_map(|line| line.strip_prefix("finalization-failure=")),
+            expected
+        );
+        assert!(!result.all().contains("private receipt fixture"));
+        assert!(!outputs.contains("private receipt fixture"));
+        assert_eq!(
+            result.stdout.contains("Protected run finalization failed"),
+            expected.is_some()
+        );
+    }
 }
 
 fn gpg(home: &Path, args: &[&str]) -> Vec<u8> {
@@ -866,7 +904,21 @@ fn finding_routes_action_artifacts() {
     let keys = tempfile::tempdir().unwrap();
     let cert = finding_certificate(keys.path());
     let mut notices = Vec::new();
-    for case in ["unflagged", "encrypted", "withheld", "refused", "bad-cert"] {
+    for (case, failure) in [
+        ("unflagged", None),
+        ("encrypted", None),
+        ("encrypted-cleanup-failure", None),
+        ("withheld", None),
+        ("refused", Some("other")),
+        ("bad-cert", Some("certificate_unusable")),
+        ("storage", Some("storage_failure")),
+    ] {
+        let cleanup_fails = case == "encrypted-cleanup-failure";
+        // Root can remove the read-only staging fixture. It still tests clean encryption.
+        if cleanup_fails && rustix::process::geteuid().is_root() {
+            continue;
+        }
+        let encrypted = case == "encrypted" || cleanup_fails;
         let job = Job::new(case);
         job.own_repository();
         job.allow(pull_requests());
@@ -878,10 +930,35 @@ fn finding_routes_action_artifacts() {
             )),
             4,
         ));
-        let mut cmd = job.own_command(&format!(
+        let mut config = format!(
             "{}[session]\nsample-resources = true\nupload-evidence = true\n",
             own_config(&plain(&proxy))
-        ));
+        );
+        if cleanup_fails {
+            // By the finalizer's Git status the private directory exists.
+            // This entry can be archived but cannot be removed by the runner.
+            job.write(
+                "git",
+                &format!(
+                    r#"#!/bin/bash
+set -e
+for private in '{work}'/protected-*; do
+    if [[ -d "$private" && ! -d "$private/cleanup-fixture" ]]; then
+        mkdir "$private/cleanup-fixture"
+        touch "$private/cleanup-fixture/retained"
+        chmod 500 "$private/cleanup-fixture"
+    fi
+done
+exec /usr/bin/git "$@"
+"#,
+                    work = job.path("out/work").display(),
+                ),
+            );
+            std::fs::set_permissions(job.path("git"), std::fs::Permissions::from_mode(0o755))
+                .unwrap();
+            config = config.replace("PATH = \"", &format!("PATH = \"{}:", job.dir.display()));
+        }
+        let mut cmd = job.own_command(&config);
         if case == "bad-cert" {
             cmd.env(
                 OPENPGP_CERT_VAR,
@@ -893,10 +970,20 @@ fn finding_routes_action_artifacts() {
         let flag = format!("'{BIN}' flag-security-finding");
         let command = if case == "unflagged" {
             format!("! {flag} unexpected")
+        } else if case == "storage" {
+            format!(
+                "{flag} --confirm && mkdir '{}'",
+                job.path("out/run.tar.gpg").display()
+            )
         } else {
             format!("{flag} --confirm && {flag} --confirm")
         };
         let marker = "private transcript fixture";
+        let spool_marker = "harmless-supervisor-spool-marker";
+        if encrypted {
+            cmd.env(GITHUB_TOKEN_VAR, spool_marker)
+                .env("TEST_SPOOL_MARKER", spool_marker);
+        }
         if case == "refused" {
             cmd.env(GITHUB_TOKEN_VAR, marker.replace(' ', "-"));
         }
@@ -910,10 +997,13 @@ fn finding_routes_action_artifacts() {
         let result = run_action_step(&job, &cmd);
         assert_eq!(result.code, Some(0), "{}", result.all());
         assert!(!result.all().contains(marker));
+        assert!(!result.all().contains(spool_marker));
         let outputs = job.text("step-output");
         // Hosted CI passes these real step outputs to the action's upload
-        // steps. Export only fixture data, never the test home or keyring.
-        if let Some(root) = std::env::var_os("FINDING_UPLOAD_FIXTURES") {
+        // steps. Keep the forced cleanup error out of the hosted upload fixtures.
+        if matches!(case, "unflagged" | "encrypted" | "withheld")
+            && let Some(root) = std::env::var_os("FINDING_UPLOAD_FIXTURES")
+        {
             let dir = Path::new(&root).join(case);
             std::fs::create_dir_all(dir.join("out")).unwrap();
             std::fs::write(dir.join("step-output"), &outputs).unwrap();
@@ -921,12 +1011,27 @@ fn finding_routes_action_artifacts() {
                 std::fs::copy(job.path("out/run.tar.gpg"), dir.join("out/run.tar.gpg")).unwrap();
             }
         }
-        let exit = if matches!(case, "refused" | "bad-cert") {
+        let exit = if failure.is_some() || cleanup_fails {
             "exit=2\n"
         } else {
             "exit=0\n"
         };
-        assert!(outputs.contains(exit), "{outputs}: {}", result.all());
+        assert!(
+            outputs.contains(exit),
+            "{case}: {outputs}: {}",
+            result.all()
+        );
+        let reported = outputs
+            .lines()
+            .find_map(|line| line.strip_prefix("finalization-failure="));
+        assert_eq!(reported, failure, "{case}: {}", result.all());
+        if let Some(reason) = failure {
+            assert!(
+                result
+                    .stdout
+                    .contains(&format!("Protected run finalization failed ({reason})"))
+            );
+        }
         if case == "unflagged" {
             assert!(!outputs.contains("protected=true"));
             assert!(job.text("out/run/condensed.log").contains(marker));
@@ -939,7 +1044,12 @@ fn finding_routes_action_artifacts() {
             result.all()
         );
         assert!(!outputs.contains("evidence-receipt"));
-        notices.push(job.text("step-summary"));
+        assert!(!result.all().contains("No egress log:"));
+        assert!(!result.all().contains("proposal.txt"));
+        assert!(!outputs.contains(marker));
+        if matches!(case, "encrypted" | "withheld") {
+            notices.push(job.text("step-summary"));
+        }
         assert!(job.nothing_published());
         assert!(!job.path("out/refused-handback").exists());
         assert!(!job.path("out/secret-at").exists());
@@ -954,7 +1064,12 @@ fn finding_routes_action_artifacts() {
             })
             .map(|entry| entry.path())
             .collect();
-        if matches!(case, "refused" | "bad-cert") {
+        if cleanup_fails {
+            assert_eq!(recovery.len(), 1);
+            let locked = recovery[0].join("cleanup-fixture");
+            assert!(locked.join("retained").is_file());
+            std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+        } else if failure.is_some() {
             assert_eq!(recovery.len(), 1);
             assert_eq!(
                 recovery[0].metadata().unwrap().permissions().mode() & 0o777,
@@ -974,16 +1089,27 @@ fn finding_routes_action_artifacts() {
             assert!(recovery.is_empty());
         }
         let bundle = job.path("out/run.tar.gpg");
-        assert_eq!(bundle.exists(), case == "encrypted");
+        assert_eq!(bundle.is_file(), encrypted, "{case}");
         assert_eq!(
             outputs.lines().any(|s| s == "encrypted=true"),
-            case == "encrypted"
+            encrypted,
+            "{case}"
         );
-        if bundle.exists() {
+        if bundle.is_file() {
             let decrypted = gpg(keys.path(), &["--decrypt", bundle.to_str().unwrap()]);
             let mut archive = tar::Archive::new(decrypted.as_slice());
             let unpacked = tempfile::tempdir().unwrap();
             archive.unpack(unpacked.path()).unwrap();
+            if cleanup_fails {
+                let locked = unpacked.path().join("cleanup-fixture");
+                assert!(locked.join("retained").is_file());
+                std::fs::set_permissions(locked, std::fs::Permissions::from_mode(0o700)).unwrap();
+            }
+            let diagnostics =
+                std::fs::read_to_string(unpacked.path().join("supervisor.log")).unwrap();
+            assert!(diagnostics.contains("No egress log:"), "{diagnostics}");
+            assert!(diagnostics.contains("spool context: [REDACTED]"));
+            assert!(!diagnostics.contains(spool_marker));
             assert!(
                 std::fs::read_to_string(unpacked.path().join("run/condensed.log"))
                     .unwrap()
@@ -1132,11 +1258,16 @@ fn finding_cutoff_and_oversize_bundle() {
         if let Some(private) = private {
             assert_eq!(result.code, Some(EXIT_ERROR), "{}", result.all());
             assert!(
-                result.stderr.contains("run bundle exceeds artifact bound"),
+                result
+                    .stderr
+                    .contains("Protected run finalization failed (bundle_too_large)"),
                 "{}",
                 result.all()
             );
-            assert_eq!(result.stdout.trim(), "protected");
+            assert_eq!(
+                result.stdout.trim(),
+                "protected\nfinalization_failure=bundle_too_large"
+            );
             assert!(job.nothing_published());
             assert!(private.join("transcript.tar.zst").is_file());
         } else {
