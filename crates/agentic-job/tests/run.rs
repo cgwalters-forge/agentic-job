@@ -703,6 +703,10 @@ fn run_action_step(job: &Job, command: &Command) -> Finished {
 }
 
 fn run_action_step_with_binary(job: &Job, command: &Command, binary: &str) -> Finished {
+    Finished::of(run_action_command(job, command, binary).output().unwrap())
+}
+
+fn run_action_command(job: &Job, command: &Command, binary: &str) -> Command {
     use std::os::unix::fs::PermissionsExt;
     job.write("agentic-job", binary);
     std::fs::set_permissions(
@@ -725,21 +729,18 @@ fn run_action_step_with_binary(job: &Job, command: &Command, binary: &str) -> Fi
             shell.env_remove(name);
         }
     }
-    Finished::of(
-        shell
-            .args(["-eo", "pipefail", "-c", step["run"].as_str().unwrap()])
-            .current_dir(&job.dir)
-            .env("TEST_BINARY", BIN)
-            .env("JOB_DIR", &job.dir)
-            .env("RUNNER_HOME", job.path(HOME_DIR))
-            .env("RUNNER_GATE", "false")
-            .env("REVIEW_HEAD", "")
-            .env("WATCH_ITEM", "")
-            .env("GITHUB_OUTPUT", job.path("step-output"))
-            .env("GITHUB_STEP_SUMMARY", job.path("step-summary"))
-            .output()
-            .unwrap(),
-    )
+    shell
+        .args(["-eo", "pipefail", "-c", step["run"].as_str().unwrap()])
+        .current_dir(&job.dir)
+        .env("TEST_BINARY", BIN)
+        .env("JOB_DIR", &job.dir)
+        .env("RUNNER_HOME", job.path(HOME_DIR))
+        .env("RUNNER_GATE", "false")
+        .env("REVIEW_HEAD", "")
+        .env("WATCH_ITEM", "")
+        .env("GITHUB_OUTPUT", job.path("step-output"))
+        .env("GITHUB_STEP_SUMMARY", job.path("step-summary"));
+    shell
 }
 
 #[test]
@@ -792,6 +793,75 @@ exit 2
         job.text("step-summary"),
         "Security finding flagged; run artifacts are not public.\n"
     );
+}
+
+#[cfg(debug_assertions)]
+#[test]
+fn run_action_streams_live_resources_from_the_supervisor() {
+    for live in [true, false] {
+        let proxy = Proxy::start();
+        proxy.admit_unproven();
+        let job = Job::new(if live {
+            "resources-live"
+        } else {
+            "resources-private"
+        });
+        job.own_repository();
+        // The agent can only write the marker once the sample is visible,
+        // so a line replayed when the action exits cannot satisfy this test.
+        let (log, pattern) = if live {
+            ("action-stderr", "^host resources #[0-9]+:")
+        } else {
+            (
+                "out/work/staging/run/condensed.log",
+                "^resources #[0-9]+ at minute ",
+            )
+        };
+        job.script(&json!([
+            canary(),
+            {"execute": {"title": "Wait for the first resource sample", "command": format!(
+                "timeout 15s sh -c 'until grep -Eq \"$1\" \"$2\" 2>/dev/null; do sleep .05; done' sh '{pattern}' '{}' && touch '{}'",
+                job.path(log).display(), job.path("sample-observed").display(),
+            )}},
+        ]));
+        let config = format!(
+            "{}[session]\nsample-resources = true\n",
+            own_config(&plain(&proxy))
+        );
+        let mut command = job.own_command(&config);
+        command
+            .env("AGENTIC_JOB_TEST_SAMPLE_RESOURCES_NOW", "1")
+            .env("TEST_WITHOUT_LIVE_RESOURCES", if live { "0" } else { "1" });
+        // In the negative case remove only the flag; fd 0 remains writable.
+        let action = run_action_command(
+            &job,
+            &command,
+            r#"#!/bin/bash
+command=$1; shift
+if [[ $command != run || $1 == --help ]]; then exec "$TEST_BINARY" "$command" "$@"; fi
+if [[ ${TEST_WITHOUT_LIVE_RESOURCES:-} == 1 ]]; then
+  [[ ${!#} == --live-resource-log ]] || exit 1
+  set -- "${@:1:$#-1}"
+  exec 0>disabled-sink
+fi
+exec timeout -k 5s 45s "$TEST_BINARY" "$command" --config config.toml "$@"
+"#,
+        )
+        .stderr(std::fs::File::create(job.path("action-stderr")).unwrap())
+        .output()
+        .unwrap();
+        let stderr = job.text("action-stderr");
+        assert!(action.status.success(), "{action:?}: {stderr}");
+        assert_eq!(job.text("step-output"), "exit=0\n", "{stderr}");
+        assert!(
+            job.path("sample-observed").exists(),
+            "live={live}: {stderr}"
+        );
+        if !live {
+            assert!(job.text("disabled-sink").is_empty());
+            assert!(!stderr.contains("host resources #"), "{stderr}");
+        }
+    }
 }
 
 #[test]
