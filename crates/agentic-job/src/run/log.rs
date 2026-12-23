@@ -11,7 +11,11 @@
 
 use std::fs::File;
 use std::io::{self, Write};
+use std::os::fd::AsFd;
 use std::sync::{Arc, Mutex, PoisonError};
+
+use anyhow::{Context, Result};
+use rustix::fs::{Mode, OFlags};
 
 use super::enter::one_line;
 use crate::redact::Redactor;
@@ -39,6 +43,25 @@ impl Shared {
 /// command to the runner.
 pub fn shown(redactor: &Shared, line: &str) -> String {
     one_line(&redactor.with(|redactor| redactor.redact(line).into_owned()))
+}
+
+/// The bundled action passes a write-only job-log sink as fd 0, separate
+/// from the receipt and the private diagnostics. Don't pass it to children.
+pub(super) fn host_resources() -> Result<Option<File>> {
+    let stdin = io::stdin();
+    let fd = stdin.as_fd();
+    rustix::io::fcntl_setfd(fd, rustix::io::FdFlags::CLOEXEC)
+        .context("keeping the live resource log out of child processes")?;
+    if !rustix::fs::fcntl_getfl(fd).is_ok_and(|flags| flags.contains(OFlags::WRONLY)) {
+        return Ok(None);
+    }
+    // Open a separate, nonblocking description: setting NONBLOCK on the
+    // inherited descriptor would also change the action's stderr.
+    let flags =
+        OFlags::WRONLY | OFlags::NONBLOCK | OFlags::CLOEXEC | OFlags::APPEND | OFlags::NOCTTY;
+    Ok(rustix::fs::open("/proc/self/fd/0", flags, Mode::empty())
+        .ok()
+        .map(File::from))
 }
 
 /// A writer that passes whole lines, each as [`shown`], to the staged file.

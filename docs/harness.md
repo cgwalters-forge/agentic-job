@@ -260,6 +260,13 @@ where the agent works and where the run writes. The lines hold only counts.
 A run that ends also has them in `resources.jsonl` in its transcript, packed from memory; a
 run that ends before minute 40 has no such file. This is off by default.
 
+At the same ticks the bundled run action prints one `host resources #N` line
+to the live job log, without waiting for the run to finish or publish. It shows
+available memory and swap used in MiB, and whether the kernel's `oom_kill`
+counter rose since the previous sample. `unknown` means the value could not
+be determined, including at the first sample where there is no previous OOM
+count. The live line contains no process details or agent text.
+
 A caller has to set `sample-resources = true` to get a report when SIGTERM
 stops `run`. The signal starts the reads in the background, and `run` cleans
 up and says how the run ended as it would without them. Only then, as the

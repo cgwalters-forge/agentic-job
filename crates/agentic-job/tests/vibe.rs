@@ -454,6 +454,7 @@ assert all(p.api_base.endswith("/mistral/v1") and not p.api_key_env_var for p in
             watch: None,
             nudges: false,
             sample_resources: None,
+            live_resource_log: None,
             on_notice: None,
         }))
         .unwrap();

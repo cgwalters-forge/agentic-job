@@ -7,7 +7,9 @@
 //! processes (its process group's, and all of the user's) and their
 //! resident memory, and reads the host's free memory and swap, its OOM
 //! kills, its CPU pressure and the free space where the agent works and
-//! where the run writes. Each snapshot is one line of the condensed log and is kept
+//! where the run writes. The bundled run action can also get a live line with
+//! just host memory, swap use and whether the kernel's OOM kill counter rose.
+//! Each snapshot is one line of the condensed log and is kept
 //! in memory (`Samples`), which a run that ends packs into its transcript
 //! as `resources.jsonl`. Nothing is written to or read back from a
 //! directory the agent can write, which it could have replaced with a
@@ -53,6 +55,8 @@ pub struct Snapshot {
     pub mem_available_mib: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub swap_free_mib: Option<u64>,
+    #[serde(skip)]
+    swap_used_mib: Option<u64>,
     /// The host's, since boot.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub oom_kills: Option<u64>,
@@ -65,6 +69,23 @@ pub struct Snapshot {
     pub work_free_mib: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub out_free_mib: Option<u64>,
+}
+
+impl Snapshot {
+    fn live_line(&self, previous_oom_kills: Option<u64>) -> String {
+        let mib = |value: Option<u64>| value.map_or_else(|| "unknown".into(), |n| n.to_string());
+        let oom_kill = match previous_oom_kills.zip(self.oom_kills) {
+            Some((before, now)) if now > before => "yes",
+            Some((before, now)) if now == before => "no",
+            _ => "unknown",
+        };
+        format!(
+            "host resources #{}: mem_available_mib={} swap_used_mib={} oom_kill={oom_kill}",
+            self.n,
+            mib(self.mem_available_mib),
+            mib(self.swap_used_mib),
+        )
+    }
 }
 
 /// The snapshots taken so far, shared by the sampler and whoever writes
@@ -115,36 +136,47 @@ impl Sampler {
     /// Samples from `FROM` after STARTED until `MAX_SNAPSHOTS`, or until
     /// the task is aborted, passing each line to LOG. A host too loaded to
     /// keep time delays the next snapshot rather than bunching them up.
-    pub async fn run(self, started: Instant, log: impl Fn(&[String])) {
+    pub async fn run(self, started: Instant, log: impl Fn(&[String]), live: Option<impl Fn(&str)>) {
         let sampler = Arc::new(self);
         let mut tick = tokio::time::interval_at(started + FROM, EVERY);
         tick.set_missed_tick_behavior(MissedTickBehavior::Delay);
+        let mut previous_oom_kills = None;
         for n in 1..=MAX_SNAPSHOTS {
             tick.tick().await;
             let elapsed = started.elapsed();
             // Off the runtime: the scan of /proc and statvfs block, and
             // the session's stops must not wait on them.
-            let sampler = sampler.clone();
-            let lines = tokio::task::spawn_blocking(move || sampler.record(n, elapsed))
-                .await
-                .unwrap_or_else(|e| vec![format!("resources #{n}: {e}")]);
-            log(&lines);
+            let reader = sampler.clone();
+            match tokio::task::spawn_blocking(move || reader.take(n, elapsed)).await {
+                Ok(snapshot) => {
+                    let live_line = live
+                        .as_ref()
+                        .map(|send| (send, snapshot.live_line(previous_oom_kills)));
+                    previous_oom_kills = snapshot.oom_kills;
+                    // Numbers and options of them only: it cannot fail.
+                    let json = serde_json::to_string(&snapshot).unwrap_or_default();
+                    let line = format!("resources #{n} at minute {}: {json}", snapshot.minute);
+                    sampler.samples.push(snapshot);
+                    if let Some((send, line)) = live_line {
+                        send(&line);
+                    }
+                    log(&[line]);
+                }
+                Err(e) => {
+                    previous_oom_kills = None;
+                    log(&[format!("resources #{n}: {e}")]);
+                }
+            }
         }
-    }
-
-    /// Takes snapshot N, keeps it, and returns the lines for the log.
-    fn record(&self, n: u32, elapsed: Duration) -> Vec<String> {
-        let snapshot = self.take(n, elapsed);
-        // Numbers and options of them only: it cannot fail.
-        let json = serde_json::to_string(&snapshot).unwrap_or_default();
-        let line = format!("resources #{n} at minute {}: {json}", snapshot.minute);
-        self.samples.push(snapshot);
-        vec![line]
     }
 
     fn take(&self, n: u32, elapsed: Duration) -> Snapshot {
         let read = |path: &str| std::fs::read_to_string(path).unwrap_or_default();
         let meminfo = read("/proc/meminfo");
+        let swap_free = kib_field(&meminfo, "SwapFree:");
+        let swap_used = kib_field(&meminfo, "SwapTotal:")
+            .zip(swap_free)
+            .and_then(|(total, free)| total.checked_sub(free));
         let pressure = cpu_pressure(&read("/proc/pressure/cpu"));
         let (agent_processes, user_processes, agent_rss_mib) = processes(self.group);
         Snapshot {
@@ -154,7 +186,8 @@ impl Sampler {
             user_processes,
             agent_rss_mib,
             mem_available_mib: kib_field(&meminfo, "MemAvailable:").map(|k| k / KIB_PER_MIB),
-            swap_free_mib: kib_field(&meminfo, "SwapFree:").map(|k| k / KIB_PER_MIB),
+            swap_free_mib: swap_free.map(|k| k / KIB_PER_MIB),
+            swap_used_mib: swap_used.map(|k| k / KIB_PER_MIB),
             oom_kills: vmstat_field(&read("/proc/vmstat"), "oom_kill"),
             cpu_some_avg10: pressure.map(|p| p.0),
             cpu_some_avg60: pressure.map(|p| p.1),
@@ -246,6 +279,35 @@ mod tests {
     use super::*;
 
     #[test]
+    fn live_line_reports_oom_kills_between_samples() {
+        let mut previous = None;
+        for (vmstat, expected) in [
+            ("oom_kill 10", "unknown"), // No baseline on the first sample.
+            ("oom_kill 10", "no"),
+            ("oom_kill 12", "yes"),
+            ("oom_kill 12", "no"),
+            ("oom_kill 9", "unknown"), // A counter decrease is not a kill.
+            ("oom_kill_other 9", "unknown"),
+            ("oom_kill 11", "unknown"), // Missing previous sample.
+        ] {
+            let snapshot = Snapshot {
+                n: 3,
+                mem_available_mib: Some(2048),
+                swap_used_mib: Some(512),
+                oom_kills: vmstat_field(vmstat, "oom_kill"),
+                ..Snapshot::default()
+            };
+            assert_eq!(
+                snapshot.live_line(previous),
+                format!(
+                    "host resources #3: mem_available_mib=2048 swap_used_mib=512 oom_kill={expected}"
+                )
+            );
+            previous = snapshot.oom_kills;
+        }
+    }
+
+    #[test]
     fn parses_proc_files() {
         let meminfo = "MemTotal:       16384000 kB\nMemAvailable:    2097152 kB\nSwapFree: 0 kB\n";
         assert_eq!(kib_field(meminfo, "MemAvailable:"), Some(2_097_152));
@@ -281,18 +343,24 @@ mod tests {
             samples: samples.clone(),
         };
         let lines = Mutex::new(Vec::new());
+        let live_lines = Mutex::new(Vec::new());
         let started = Instant::now();
-        let run = sampler.run(started, |l: &[String]| {
-            lines.lock().unwrap().extend_from_slice(l)
-        });
+        let run = sampler.run(
+            started,
+            |l| lines.lock().unwrap().extend_from_slice(l),
+            Some(|line: &str| live_lines.lock().unwrap().push(line.to_owned())),
+        );
         tokio::pin!(run);
         let pending = tokio::time::timeout(FROM - EVERY / 2, &mut run).await;
         assert!(pending.is_err() && lines.lock().unwrap().is_empty());
+        assert!(live_lines.lock().unwrap().is_empty());
         tokio::time::timeout(EVERY, &mut run).await.unwrap_err();
         assert_eq!(lines.lock().unwrap().len(), 1);
+        assert_eq!(live_lines.lock().unwrap().len(), 1);
         run.await;
         let lines = lines.lock().unwrap().clone();
         assert_eq!(lines.len(), MAX_SNAPSHOTS as usize);
+        assert_eq!(live_lines.lock().unwrap().len(), MAX_SNAPSHOTS as usize);
         assert!(lines[0].starts_with("resources #1 at minute 40: {\"n\":1,"));
         assert!(lines[1].starts_with("resources #2 at minute 42: "));
         let file = String::from_utf8(samples.jsonl().unwrap()).unwrap();

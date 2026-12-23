@@ -512,6 +512,8 @@ pub struct Options {
     /// Where the session keeps the agent's resources, sampled late in the
     /// run (`sampler`), with each budget notice logged; none for neither.
     pub sample_resources: Option<Samples>,
+    /// Optional live destination for host-only lines from the resource sampler.
+    pub live_resource_log: Option<std::fs::File>,
     /// Notified as each budget notice falls due, and the hand-back's,
     /// whether or not the agent takes notices: for snapshots of the run
     /// taken then (`run::evidence`). None to notify nothing.
@@ -674,6 +676,7 @@ pub async fn run(opts: Options) -> Result<RunResult> {
         watch,
         nudges,
         sample_resources,
+        live_resource_log,
         on_notice,
     } = opts;
     // A cap that nothing counts would be no cap, and silently: the
@@ -801,7 +804,13 @@ pub async fn run(opts: Options) -> Result<RunResult> {
                     samples,
                 };
                 let tap = tap.clone();
-                tokio::spawn(sampler.run(sampled_from, move |lines| tap.log(lines)))
+                let live = live_resource_log.map(|file| {
+                    move |line: &str| {
+                        // The sink is nonblocking and each line fits in one pipe write.
+                        let _ = rustix::io::write(&file, format!("{line}\n").as_bytes());
+                    }
+                });
+                tokio::spawn(sampler.run(sampled_from, move |lines| tap.log(lines), live))
             });
             let mut deadline = stop_rx.clone();
             let signals = Signals {
