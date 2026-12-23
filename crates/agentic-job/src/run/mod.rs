@@ -198,6 +198,9 @@ pub struct Args {
     /// Report the artifact route on stdout to the bundled run action
     #[arg(long)]
     pub artifact_disposition: bool,
+    /// Include the run action's captured stderr in the encrypted bundle if it fits
+    #[arg(long, requires = "artifact_disposition")]
+    pub include_supervisor_log: bool,
 }
 
 /// Everything a run is, checked before anything is started or spent.
@@ -1815,9 +1818,8 @@ impl Plan {
             .collect();
         staging
             .publish_with(destination, stopped, &resources)
-            .inspect_err(|_| {
-                eprintln!("error: could not publish staged results (staging_publish)")
-            })?;
+            .inspect_err(|_| eprintln!("error: could not publish staged results (staging_publish)"))
+            .context(finding::Failure::Storage)?;
         eprintln!(
             "The agent {} ended: {}. Redacted {} string(s).",
             self.kind.as_str(),
@@ -1967,6 +1969,22 @@ async fn end_run(run: Arc<Run>, work: &Path) -> Result<Settled> {
     })
 }
 
+/// Never forward an error chain from protected finalization to the public log.
+fn protected_failure(args: &Args, reason: finding::Failure) -> anyhow::Error {
+    if args.artifact_disposition {
+        println!("finalization_failure={reason}");
+    }
+    anyhow::anyhow!("Protected run finalization failed ({reason})")
+}
+
+fn protected_interruption(args: &Args) -> Exit {
+    eprintln!(
+        "error: {}",
+        protected_failure(args, finding::Failure::Other)
+    );
+    Exit::Failure
+}
+
 /// Runs PLAN, and leaves no run behind that the proxy still takes a
 /// token for. The agent is this process's own user: what it leaves
 /// behind outside its process group runs until the job ends.
@@ -2101,9 +2119,14 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
                 .tempdir_in(&plan.work)
                 .map(tempfile::TempDir::keep)
         })
-        .transpose()?;
+        .transpose()
+        .map_err(|_| protected_failure(args, finding::Failure::Storage))?;
+    let mut supervisor_redactor = None;
     let (stage, published) = match stage {
         Stage::Ended(session) => {
+            if flagged && args.include_supervisor_log && plan.openpgp_cert.content.is_some() {
+                supervisor_redactor = Some(session.redactor.clone());
+            }
             let standing = match &settled {
                 None => Settled::NO_RUN,
                 Some(Ok(settled)) => settled.clone(),
@@ -2131,6 +2154,9 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
                 // It may have been moving the results out as it was
                 // told: a run that was stopped publishes none.
                 Staging::withdraw(&plan.out);
+                if flagged {
+                    return Ok(protected_interruption(args));
+                }
             }
             match finished {
                 Err(name) => (Stage::Interrupted(name), None),
@@ -2165,7 +2191,9 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
     // However the run ended, what the cleaning up left is said.
     let mut unclean = false;
     if let Some(Err(err)) = &settled {
-        eprintln!("error: {}", enter::one_line(&format!("{err:#}")));
+        if !flagged {
+            eprintln!("error: {}", enter::one_line(&format!("{err:#}")));
+        }
         unclean = true;
     }
     if matches!(&settled, Some(Ok(settled)) if !settled.dead) {
@@ -2204,6 +2232,7 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
                 None => Exit::NotStarted,
             }
         }
+        Stage::Interrupted(_) if flagged => return Ok(protected_interruption(args)),
         Stage::Interrupted(name) => {
             eprintln!("error: stopped by {name}");
             Exit::Failure
@@ -2212,13 +2241,30 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
         Stage::Finished(exit) => exit,
         // Taken above: a session that ended is finished or interrupted.
         Stage::Ended(_) => bail!("the session's results were not taken"),
-        Stage::Broken(err) => return Err(err),
+        Stage::Broken(err) => {
+            return Err(if flagged {
+                protected_failure(args, finding::Failure::Other)
+            } else {
+                err
+            });
+        }
     };
+    if flagged && unclean {
+        return Err(protected_failure(args, finding::Failure::Other));
+    }
     ensure!(
         !unclean,
         "the run could not be cleaned up after: see the errors above"
     );
-    if matches!(published, Some(Err(_))) {
+    if let Some(Err(err)) = published {
+        if flagged {
+            return Err(protected_failure(
+                args,
+                err.downcast_ref()
+                    .copied()
+                    .unwrap_or(finding::Failure::Other),
+            ));
+        }
         bail!(
             "nothing of this run may be uploaded, and nothing was left to upload (the agent's \
              session itself ended with exit state {})",
@@ -2228,22 +2274,43 @@ async fn supervise(plan: Plan, args: &Args) -> Result<Exit> {
     if matches!(published, Some(Ok(()))) {
         if let Some(private) = private {
             if let Some(cert) = &plan.openpgp_cert.content {
+                let diagnostics = supervisor_redactor
+                    .as_ref()
+                    .and_then(finding::supervisor_log);
                 let ciphertext = match signals
-                    .or(finding::encrypt(private.clone(), evidence, cert, &args.out))
+                    .or(finding::encrypt(
+                        private.clone(),
+                        evidence,
+                        cert,
+                        &args.out,
+                        diagnostics,
+                    ))
                     .await
                 {
-                    Ok(result) => result?,
-                    Err(name) => {
-                        eprintln!("error: stopped by {name}");
-                        return Ok(Exit::Failure);
-                    }
+                    Ok(result) => result.map_err(|err| {
+                        protected_failure(
+                            args,
+                            err.downcast_ref()
+                                .copied()
+                                .unwrap_or(finding::Failure::Other),
+                        )
+                    })?,
+                    Err(_) => return Ok(protected_interruption(args)),
                 };
-                ciphertext.persist_noclobber(args.out.join(finding::BUNDLE))?;
+                ciphertext
+                    .persist_noclobber(args.out.join(finding::BUNDLE))
+                    .map_err(|_| protected_failure(args, finding::Failure::Storage))?;
+                // Delivery depends on the saved bundle, not on local cleanup.
                 if args.artifact_disposition {
                     println!("encrypted");
                 }
             }
-            std::fs::remove_dir_all(private)?;
+            if std::fs::remove_dir_all(private).is_err() {
+                if plan.openpgp_cert.content.is_some() {
+                    bail!("Protected run staging cleanup failed");
+                }
+                return Err(protected_failure(args, finding::Failure::Storage));
+            }
         } else if let Some(evidence) = evidence
             && evidence.stage(&args.out).is_err()
         {

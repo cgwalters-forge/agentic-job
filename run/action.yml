@@ -85,6 +85,11 @@ outputs:
       `inference_unauthorized` or `no_handback`. On `inference_refused`, do not requeue on the
       same pool; the caller may route the item to another pool. Empty for a run that ended well
     value: ${{ steps.host.outputs.failure-class || steps.run.outputs.failure-class }}
+  finalization-failure:
+    description: >-
+      Fixed reason a flagged run's finalization failed: certificate_unusable, bundle_too_large,
+      storage_failure, or other. Empty when finalization did not fail
+    value: ${{ steps.protected-upload-failure.outputs.reason || steps.run.outputs.finalization-failure }}
   over-budget:
     description: >-
       For a run that ended well although the cost its agent reported went over the budget, how far
@@ -308,19 +313,31 @@ runs:
         evidence_help=$("$binary" upload-evidence --help 2>/dev/null) || evidence_help=
         protected=false
         if [[ "$run_help" == *--artifact-disposition* ]]; then
+          set -- "$@" --artifact-disposition
+          if [[ "$run_help" == *--include-supervisor-log* ]]; then
+            set -- "$@" --include-supervisor-log
+          fi
           # Keep diagnostics private until the supervisor (not a marker in
           # the checkout) positively releases them. No receipt fails closed.
           log=$(mktemp)
           exec 3>"$log" 4<"$log"
           rm "$log"
-          receipt=$("$binary" "$@" --artifact-disposition 2>&3 3>&- 4<&-) || state=$?
+          receipt=$("$binary" "$@" 2>&3 3>&- 4<&-) || state=$?
           case "${receipt%%$'\n'*}" in
             public) cat <&4 >&2 ;;
             preflight) protected=true; cat <&4 >&2 ;;
             protected)
               protected=true
               echo 'Security finding flagged; run artifacts are not public.' >> "$GITHUB_STEP_SUMMARY"
-              [[ "$receipt" != $'protected\nencrypted' ]] || echo 'encrypted=true' >> "$GITHUB_OUTPUT" ;;
+              # An older binary can withhold successfully without an explicit reason.
+              reasons='^(certificate_unusable|bundle_too_large|storage_failure|other)$'
+              reason=${receipt#$'protected\nfinalization_failure='}
+              if [[ "$receipt" == $'protected\nencrypted' ]]; then
+                echo 'encrypted=true' >> "$GITHUB_OUTPUT"
+              elif [[ "$receipt" == $'protected\nfinalization_failure='* && "$reason" =~ $reasons ]]; then
+                echo "finalization-failure=$reason" >> "$GITHUB_OUTPUT"
+                echo "::error::Protected run finalization failed ($reason)"
+              fi ;;
             *) protected=true ;;
           esac
           receipt=${receipt#public}
@@ -429,6 +446,7 @@ runs:
     # A policy the binary marked private admitted the calling repository,
     # private, as its target; that target may stay so, nothing else.
     - name: Check again that the repositories are public
+      id: visibility
       shell: bash
       env:
         GH_TOKEN: ${{ github.token }}
@@ -520,6 +538,7 @@ runs:
           sleep "$delay"
         done
     - name: Upload finalized ciphertext
+      id: protected-upload
       if: ${{ steps.run.outputs.protected == 'true' && steps.run.outputs.encrypted == 'true' }}
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:
@@ -527,6 +546,17 @@ runs:
         path: ${{ inputs.job-dir }}/out/run.tar.gpg
         retention-days: 30
         if-no-files-found: error
+    - name: Report protected upload failure
+      id: protected-upload-failure
+      if: ${{ failure() && steps.run.outputs.encrypted == 'true' && (steps.visibility.outcome == 'failure' || steps.protected-upload.outcome == 'failure') }}
+      shell: bash
+      env:
+        UPLOAD_OUTCOME: ${{ steps.protected-upload.outcome }}
+      run: |
+        reason=other
+        [[ "$UPLOAD_OUTCOME" != failure ]] || reason=storage_failure
+        echo "reason=$reason" >> "$GITHUB_OUTPUT"
+        echo "::error::Protected run finalization failed ($reason)"
     - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       if: ${{ steps.run.outputs.protected != 'true' && steps.run.outputs.registration-summary == 'true' }}
       with:

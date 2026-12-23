@@ -479,6 +479,9 @@ on:
           runner after its retries, so the agent never started; a dispatcher may requeue the run a
           bounded number of times). Empty for a run that ended well
         value: ${{ jobs.register.outputs.failure-class || jobs.agent.outputs.failure-class }}
+      finalization-failure:
+        description: Fixed reason a flagged run's finalization failed; empty otherwise
+        value: ${{ jobs.agent.outputs.finalization-failure }}
       applied-artifact-id:
         description: The artifact holding applied.json, which names what the apply job made
         value: ${{ jobs.apply.outputs.applied-artifact-id }}

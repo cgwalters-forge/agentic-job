@@ -19,10 +19,14 @@ and optional resource snapshots). The calling workflow passes the operator's
 public certificate in the `run` action's `security-openpgp-cert` input.
 Encryption needs `/usr/bin/gpg`.
 Look for `run.tar.gpg` in
-the `protected-run` artifact (with the run's artifact prefix). The harness
-withholds the bundle without a certificate or if the aggregate tar or ciphertext
-exceeds its size limit, even when each artifact fits its own limit. Both routes
-leave the same notice in the job summary. Standalone callers set
+the `protected-run` artifact (with the run's artifact prefix). The action's
+redacted supervisor diagnostics are included as `supervisor.log` inside that
+bundle when readable and within the size limits, never in the public log for
+a flagged run. Without a certificate the harness withholds
+artifacts as usual. If finalization fails, the log and the action's
+`finalization-failure` output give only a fixed reason: `certificate_unusable`,
+`bundle_too_large` (aggregate tar or ciphertext), `storage_failure` (including
+upload failure), or `other`. Standalone callers set
 `SECURITY_OPENPGP_CERT` instead: `agentic-job run` prints the notice on stderr
 and stages the encrypted bundle under `--out`, but never uploads it. Unflagged
 runs keep their usual artifacts.
