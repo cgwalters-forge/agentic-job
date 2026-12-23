@@ -801,6 +801,65 @@ fn finding_certificate(home: &Path) -> String {
 }
 
 #[test]
+fn finding_flag_requires_exact_confirmation() {
+    use std::io::ErrorKind;
+    use std::os::linux::net::SocketAddrExt;
+    use std::os::unix::net::{SocketAddr, UnixDatagram};
+
+    let fixture = tempfile::tempdir().unwrap();
+    let name = format!(
+        "agentic-job-test-finding-{}",
+        fixture.path().file_name().unwrap().to_str().unwrap()
+    );
+    let receiver =
+        UnixDatagram::bind_addr(&SocketAddr::from_abstract_name(&name).unwrap()).unwrap();
+    receiver.set_nonblocking(true).unwrap();
+    let invoke = |args: &[&str]| {
+        Command::new(BIN)
+            .current_dir(fixture.path())
+            .arg("flag-security-finding")
+            .args(args)
+            .env("AGENTIC_JOB_FINDING_SOCKET", &name)
+            .output()
+            .unwrap()
+    };
+    for args in [
+        &[][..],
+        &["--help"],
+        &["-h"],
+        &["--version"],
+        &["unexpected"],
+        &["--unexpected"],
+        &["--confirm=reason"],
+        &["--confirm", "reason"],
+        &["--confirm", "--confirm"],
+        &["--confirm", "--help"],
+        &["--confirm", "--"],
+        &["--", "--confirm"],
+    ] {
+        let result = invoke(args);
+        assert_eq!(
+            result.status.code(),
+            Some(EXIT_ERROR),
+            "{args:?}: {result:?}"
+        );
+        assert!(result.stdout.is_empty(), "{args:?}: {result:?}");
+        assert!(
+            String::from_utf8_lossy(&result.stderr).contains("Usage:"),
+            "{args:?}: {result:?}"
+        );
+        assert_eq!(
+            receiver.recv(&mut [0]).unwrap_err().kind(),
+            ErrorKind::WouldBlock,
+            "{args:?}"
+        );
+    }
+    let confirmed = invoke(&["--confirm"]);
+    assert!(confirmed.status.success(), "{confirmed:?}");
+    assert_eq!(receiver.recv(&mut [0]).unwrap(), 0);
+}
+
+#[test]
 fn finding_routes_action_artifacts() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -835,7 +894,7 @@ fn finding_routes_action_artifacts() {
         let command = if case == "unflagged" {
             format!("! {flag} unexpected")
         } else {
-            format!("{flag} && {flag}")
+            format!("{flag} --confirm && {flag} --confirm")
         };
         let marker = "private transcript fixture";
         if case == "refused" {
@@ -967,7 +1026,7 @@ fn finding_runs_the_prompted_flag_from_an_install_path_with_spaces() {
             set -e
             command=$(jq -ner 'first(inputs | select(.dir == "send" and .msg.method == "session/prompt")
                 | .msg.params.prompt[].text | split("\n\n")[]
-                | capture("^(?<fence>`{3,})\n(?<command>[^\n]+ flag-security-finding)\n\\k<fence>$").command)' \
+                | capture("^(?<fence>`{3,})\n(?<command>[^\n]+ flag-security-finding[^\n]*)\n\\k<fence>$").command)' \
                 "$HOME/../out/work/harness/acp.jsonl")
             sh -c "$command"
         "#}},
@@ -1014,7 +1073,7 @@ fn finding_cutoff_and_oversize_bundle() {
         );
         cmd.arg("--artifact-disposition")
             .env(OPENPGP_CERT_VAR, &cert);
-        let flag = format!("'{BIN}' flag-security-finding");
+        let flag = format!("'{BIN}' flag-security-finding --confirm");
         job.script(&json!([
             canary(),
             {"write":{"title":"Hand back a noop", "path":"{home}/out/safe-outputs.jsonl", "content":"{\"type\":\"noop\",\"message\":\"Done.\"}\n"}},
@@ -1060,7 +1119,7 @@ fn finding_cutoff_and_oversize_bundle() {
             Some(private)
         } else {
             let late = Command::new(BIN)
-                .arg("flag-security-finding")
+                .args(["flag-security-finding", "--confirm"])
                 .env("AGENTIC_JOB_FINDING_SOCKET", job.text("socket"))
                 .output()
                 .unwrap();

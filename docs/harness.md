@@ -10,11 +10,14 @@ setup. Speaking ACP alone isn't enough: `run` only supports the adapters listed
 below, not arbitrary ACP servers.
 
 To keep a finding out of public run artifacts, the agent can call
-`agentic-job flag-security-finding` with no arguments. Once flagged, the run
-cannot revert to plaintext publication. After the usual staging checks, the
-harness bundles the artifacts (including hand-back files and optional resource
-snapshots). The calling workflow passes the operator's public certificate in
-the `run` action's `security-openpgp-cert` input. Encryption needs `/usr/bin/gpg`.
+`agentic-job flag-security-finding --confirm`. To prevent accidental flagging,
+only that exact argument is accepted. A bare call, `--help`, or any other
+arguments print usage to stderr and exit nonzero without setting the flag.
+Once flagged, the run cannot revert to plaintext publication. After the usual
+staging checks, the harness bundles the artifacts (including hand-back files
+and optional resource snapshots). The calling workflow passes the operator's
+public certificate in the `run` action's `security-openpgp-cert` input.
+Encryption needs `/usr/bin/gpg`.
 Look for `run.tar.gpg` in
 the `protected-run` artifact (with the run's artifact prefix). The harness
 withholds the bundle without a certificate or if the aggregate tar or ciphertext

@@ -1158,7 +1158,7 @@ impl Plan {
         });
         let tools = self.mcp.as_ref().map_or_else(String::new, brief::mcp);
         let flag_command = format!(
-            "'{}' flag-security-finding",
+            "'{}' flag-security-finding --confirm",
             self.exe.replace('\'', "'\\''")
         );
         // A shell-quoted path can still contain Markdown delimiters.
